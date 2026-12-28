@@ -149,10 +149,37 @@ export interface PromptDetectionLog {
   threshold_used: number;
   decision: 'allow' | 'warn' | 'block';
   category: string;
+  reason: string;
   channel_name: string;
   degraded: boolean;
   latency_ms: number;
   created_at: string;
+}
+
+export interface ToolDetectionLog {
+  id: string;
+  created_at: string;
+  app_key: string;
+  app_name: string;
+  tool_name: string;
+  caller_user: string;
+  caller_role: UserRole;
+  args_preview: string;
+  risk_feature: string;
+  risk_score: number;
+  status: 'blocked' | 'allowed' | 'pending' | 'approved' | 'rejected';
+  reviewer?: string;
+}
+
+export interface DlpDetectionLog {
+  id: string;
+  created_at: string;
+  app_key: string;
+  app_name: string;
+  entity_type: string;
+  action: 'mask' | 'aes_tokenize' | 'block';
+  masked_preview: string;
+  status: 'masked' | 'encrypted' | 'blocked';
 }
 
 export interface ToolRegistryItem {

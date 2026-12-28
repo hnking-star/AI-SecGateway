@@ -13,13 +13,13 @@ export const PLATFORM_META: Record<
   { label: string; color: string; bg: string; icon: React.ReactNode }
 > = {
   dify: {
-    label: 'Dify Workflow',
+    label: 'Dify',
     color: '#1677ff',
     bg: '#eff6ff',
     icon: <RobotOutlined />,
   },
   langchain: {
-    label: 'LangChain Agent',
+    label: 'LangChain',
     color: '#059669',
     bg: '#ecfdf5',
     icon: <BranchesOutlined />,
@@ -31,7 +31,7 @@ export const PLATFORM_META: Record<
     icon: <ApiOutlined />,
   },
   custom: {
-    label: 'Custom Gateway',
+    label: 'Custom',
     color: '#d97706',
     bg: '#fffbeb',
     icon: <CloudServerOutlined />,
@@ -48,14 +48,14 @@ export const PlatformBadge: React.FC<{ type: PlatformType; compact?: boolean }> 
       style={{
         display: 'inline-flex',
         alignItems: 'center',
-        gap: compact ? 4 : 6,
-        padding: compact ? '2px 7px' : '3px 10px',
+        gap: 5,
+        padding: compact ? '2px 8px' : '2px 9px',
         borderRadius: 6,
-        fontSize: compact ? 11 : 12,
+        fontSize: 12,
         fontWeight: 600,
         color: m.color,
         background: m.bg,
-        border: `1px solid ${m.color}28`,
+        border: `1px solid ${m.color}24`,
         whiteSpace: 'nowrap',
         flexShrink: 0,
       }}
@@ -76,10 +76,10 @@ export const IntegrationStatusBadge: React.FC<{
         style={{
           display: 'inline-flex',
           alignItems: 'center',
-          gap: compact ? 5 : 7,
-          padding: compact ? '2px 8px' : '4px 12px',
+          gap: 6,
+          padding: compact ? '2px 9px' : '3px 11px',
           borderRadius: 99,
-          fontSize: compact ? 11 : 12.5,
+          fontSize: 12,
           fontWeight: 600,
           background: '#ecfdf5',
           color: '#047857',
@@ -89,7 +89,7 @@ export const IntegrationStatusBadge: React.FC<{
         }}
       >
         <span className="asg-pulse-dot green" />
-        当前已接入
+        已接入
       </span>
     );
   }
@@ -99,10 +99,10 @@ export const IntegrationStatusBadge: React.FC<{
         style={{
           display: 'inline-flex',
           alignItems: 'center',
-          gap: compact ? 5 : 7,
-          padding: compact ? '2px 8px' : '4px 12px',
+          gap: 6,
+          padding: compact ? '2px 9px' : '3px 11px',
           borderRadius: 99,
-          fontSize: compact ? 11 : 12.5,
+          fontSize: 12,
           fontWeight: 600,
           background: '#fffbeb',
           color: '#b45309',
@@ -112,7 +112,7 @@ export const IntegrationStatusBadge: React.FC<{
         }}
       >
         <span className="asg-pulse-dot amber" />
-        等待首包流量
+        待接入
       </span>
     );
   }
@@ -121,10 +121,10 @@ export const IntegrationStatusBadge: React.FC<{
       style={{
         display: 'inline-flex',
         alignItems: 'center',
-        gap: compact ? 5 : 7,
-        padding: compact ? '2px 8px' : '4px 12px',
+        gap: 6,
+        padding: compact ? '2px 9px' : '3px 11px',
         borderRadius: 99,
-        fontSize: compact ? 11 : 12.5,
+        fontSize: 12,
         fontWeight: 600,
         background: '#f1f5f9',
         color: '#64748b',
@@ -133,7 +133,7 @@ export const IntegrationStatusBadge: React.FC<{
         flexShrink: 0,
       }}
     >
-      <span className="asg-pulse-dot red" style={{ background: '#94a3b8', boxShadow: 'none' }} />
+      <span className="asg-pulse-dot" style={{ background: '#94a3b8' }} />
       已停用
     </span>
   );
@@ -144,9 +144,9 @@ export const UpstreamStatusBadge: React.FC<{
   latencyMs?: number;
 }> = ({ status, latencyMs }) => {
   const map: Record<UpstreamStatus, { color: string; text: string }> = {
-    online: { color: 'success', text: `上游在线${latencyMs ? ` · ${latencyMs}ms` : ''}` },
-    degraded: { color: 'warning', text: '上游波动' },
-    offline: { color: 'error', text: '上游不可达' },
+    online: { color: 'success', text: `在线${latencyMs ? ` · ${latencyMs}ms` : ''}` },
+    degraded: { color: 'warning', text: '波动' },
+    offline: { color: 'error', text: '异常' },
     unknown: { color: 'default', text: '未探测' },
   };
   const cfg = map[status];
@@ -159,9 +159,9 @@ export const UpstreamStatusBadge: React.FC<{
 
 export const RoleBadge: React.FC<{ role: UserRole }> = ({ role }) => {
   const map: Record<UserRole, { color: string; label: string }> = {
-    admin: { color: 'blue', label: '安全管理员 (admin)' },
-    employee: { color: 'cyan', label: '普通研发 (employee)' },
-    guest: { color: 'default', label: '只读访客 (guest)' },
+    admin: { color: 'blue', label: '管理员' },
+    employee: { color: 'cyan', label: '研发' },
+    guest: { color: 'default', label: '访客' },
   };
   return (
     <Tag color={map[role].color} style={{ margin: 0, fontWeight: 500, borderRadius: 6 }}>

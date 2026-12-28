@@ -151,6 +151,7 @@ interface AppContextValue {
   ) => ToolTestResult;
   reviewApproval: (id: string, action: 'approved' | 'rejected', comment: string) => void;
   deleteApproval: (id: string) => void;
+  reviewToolLog: (id: string, status: 'approved' | 'rejected') => void;
 
   // Module 3: Plugins, DLP, Watermark, Hash Chain
   togglePlugin: (code: string) => void;
@@ -771,6 +772,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               threshold_used: result.block_threshold,
               decision: result.decision,
               category: result.llm_category,
+              reason: result.llm_reason,
               channel_name: result.channel_name,
               degraded: result.degraded,
               latency_ms: result.total_latency_ms,
@@ -898,6 +900,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         db.toolRegistry,
         db.sqliRules
       );
+      const featureText =
+        result.ast_nodes.length > 0
+          ? result.ast_nodes.map((n) => n.rule_name).slice(0, 2).join(' / ')
+          : !result.rbac_passed
+          ? 'RBAC 越权调用拦截'
+          : result.identity_overridden
+          ? '伪造身份字段自动覆写'
+          : result.decision === 'pending_approval'
+          ? '高危工具待人工审批'
+          : '参数与权限校验通过';
+
+      commit((prev) => ({
+        ...prev,
+        toolLogs: [
+          {
+            id: `tl_${Date.now().toString(36)}`,
+            created_at: formatTimeNow(),
+            app_key: 'app_lc_bi02',
+            app_name: '财务 Text-to-SQL BI 代理',
+            tool_name: toolName,
+            caller_user: callerUserId,
+            caller_role: callerRole,
+            args_preview: JSON.stringify(args).slice(0, 110),
+            risk_feature: featureText,
+            risk_score: result.risk_score,
+            status: (result.decision === 'block'
+              ? 'blocked'
+              : result.decision === 'pending_approval'
+              ? 'pending'
+              : 'allowed') as 'blocked' | 'pending' | 'allowed',
+          },
+          ...prev.toolLogs,
+        ].slice(0, 50),
+      }));
+
       if (createApprovalIfPending && result.decision === 'pending_approval') {
         const apr: ToolApproval = {
           id: `apr_${Date.now().toString(36)}`,
@@ -988,6 +1025,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }));
     },
     [commit]
+  );
+
+  const reviewToolLog = useCallback(
+    (id: string, status: 'approved' | 'rejected') => {
+      commit((prev) => ({
+        ...prev,
+        toolLogs: prev.toolLogs.map((l) =>
+          l.id === id ? { ...l, status, reviewer: session.username || 'sec_admin' } : l
+        ),
+      }));
+    },
+    [commit, session.username]
   );
 
   // --- Module 3: Plugins, DLP, Watermark, Chain ---
@@ -1116,9 +1165,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         commit((prev) => {
           const existingTokens = new Set(prev.dlpVault.map((v) => v.token));
           const uniqueNew = newVaultItems.filter((v) => !existingTokens.has(v.token));
+          const primaryAction: 'block' | 'aes_tokenize' | 'mask' = blocked
+            ? 'block'
+            : hits.some((h) => h.action === 'aes_tokenize')
+            ? 'aes_tokenize'
+            : 'mask';
+          const entityLabels = Array.from(new Set(hits.map((h) => h.entityType))).join(' / ');
+          const dlpStatus: 'blocked' | 'encrypted' | 'masked' = blocked
+            ? 'blocked'
+            : primaryAction === 'aes_tokenize'
+            ? 'encrypted'
+            : 'masked';
           return {
             ...prev,
             dlpVault: [...uniqueNew, ...prev.dlpVault].slice(0, 60),
+            dlpLogs: [
+              {
+                id: `dl_${Date.now().toString(36)}`,
+                created_at: formatTimeNow(),
+                app_key: 'app_dify_cs01',
+                app_name: '企业智能客服助手',
+                entity_type: entityLabels || '敏感实体',
+                action: primaryAction,
+                masked_preview: processed.slice(0, 120),
+                status: dlpStatus,
+              },
+              ...prev.dlpLogs,
+            ].slice(0, 50),
             dlpRules: prev.dlpRules.map((r) => {
               const count = hits.filter((h) => h.ruleName === r.name).length;
               return count > 0 ? { ...r, hit_count: r.hit_count + count } : r;
@@ -1316,6 +1389,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     runToolTest,
     reviewApproval,
     deleteApproval,
+    reviewToolLog,
     togglePlugin,
     createDlpRule,
     updateDlpRule,
