@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { Avatar, Button, Dropdown, Layout, Menu, message } from 'antd';
 import type { MenuProps } from 'antd';
 import {
@@ -33,6 +33,10 @@ export const ConsoleLayout: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const { session, loginAsRole, logout, resetDemoData } = useAppStore();
+
+  if (!session.loggedIn) {
+    return <Navigate to="/login" replace />;
+  }
 
   const selectedKey = location.pathname.startsWith('/apps/')
     ? '/apps'
