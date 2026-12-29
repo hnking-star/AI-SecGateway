@@ -228,7 +228,7 @@ export const ToolGuardPage: React.FC = () => {
         }}
       >
         <h1 style={{ margin: 0, fontSize: 20, fontWeight: 750, color: '#0f172a' }}>
-          SQL 与工具防护
+          工具防护
         </h1>
 
         <Space size={10}>
@@ -608,7 +608,7 @@ export const ToolGuardPage: React.FC = () => {
 
       <Drawer
         open={drawerOpen}
-        title="SQL 与工具参数快速测试"
+        title="工具防护快速测试"
         onClose={() => setDrawerOpen(false)}
         size={480}
       >

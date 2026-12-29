@@ -22,7 +22,7 @@ const { Sider, Header, Content } = Layout;
 const ROUTE_TITLES: Record<string, string> = {
   '/apps': '接入应用',
   '/modules/prompt-guard': 'Prompt 注入防护',
-  '/modules/tool-guard': 'SQL 与工具防护',
+  '/modules/tool-guard': '工具防护',
   '/modules/dlp-guard': '数据脱敏防护',
   '/settings': '系统设置',
 };
@@ -76,7 +76,7 @@ export const ConsoleLayout: React.FC = () => {
     {
       key: '/modules/tool-guard',
       icon: <DatabaseOutlined />,
-      label: 'SQL 与工具防护',
+      label: '工具防护',
     },
     {
       key: '/modules/dlp-guard',

@@ -84,7 +84,7 @@ export const AppDetailPage: React.FC = () => {
       .map((l) => ({
         id: l.id,
         time: l.created_at,
-        module: 'SQL 与工具防护',
+        module: '工具防护',
         summary: `${l.tool_name} · ${l.risk_feature}`,
         risk: `风险 ${l.risk_score.toFixed(2)}`,
         status:
@@ -378,7 +378,7 @@ llm = ChatOpenAI(
               <Space size={9}>
                 <DatabaseOutlined style={{ fontSize: 18, color: '#0891b2' }} />
                 <span style={{ fontWeight: 700, fontSize: 15, color: '#0f172a' }}>
-                  SQL 与工具防护
+                  工具防护
                 </span>
               </Space>
               <Switch
@@ -386,7 +386,7 @@ llm = ChatOpenAI(
                 onChange={async (checked) => {
                   try {
                     await updateAppModuleBinding(app.id, 'm2_tool_sqli', { enabled: checked });
-                    message.success(`SQL 与工具防护已${checked ? '开启' : '关闭'}`);
+                    message.success(`工具防护已${checked ? '开启' : '关闭'}`);
                   } catch (err) {
                     message.error((err as Error).message);
                   }
