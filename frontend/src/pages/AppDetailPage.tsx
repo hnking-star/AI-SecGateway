@@ -1,9 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
+  App as AntdApp,
   Button,
   Col,
-  message,
+  Empty,
   Modal,
   Popconfirm,
   Row,
@@ -30,52 +31,42 @@ import { useAppStore } from '../store/AppContext';
 import { IntegrationStatusBadge, PlatformBadge } from '../components/PlatformBadge';
 
 export const AppDetailPage: React.FC = () => {
+  const { message } = AntdApp.useApp();
   const { appId } = useParams<{ appId: string }>();
   const navigate = useNavigate();
-  const { db, rotateAppKey, testAppUpstream, sendAppTestTraffic, updateAppModuleBinding } =
-    useAppStore();
+  const { db, rotateAppKey, probeApp, updateAppModuleBinding } = useAppStore();
 
   const app = db.applications.find((a) => a.id === appId) || db.applications[0];
   const [rotatedKey, setRotatedKey] = useState<string | null>(null);
   const [probing, setProbing] = useState(false);
   const [codeModalOpen, setCodeModalOpen] = useState(false);
 
-  const m1 = app.bindings.find((b) => b.module_code === 'm1_prompt_guard')!;
-  const m2 = app.bindings.find((b) => b.module_code === 'm2_tool_sqli')!;
-  const m3 = app.bindings.find((b) => b.module_code === 'm3_dlp_audit')!;
+  const m1 = app?.bindings.find((b) => b.module_code === 'm1_prompt_guard');
+  const m2 = app?.bindings.find((b) => b.module_code === 'm2_tool_sqli');
+  const m3 = app?.bindings.find((b) => b.module_code === 'm3_dlp_audit');
 
   const [blockThreshold, setBlockThreshold] = useState<number>(
-    m1.config_json.block_threshold ?? 0.75
+    m1?.config_json.block_threshold ?? 0.75
   );
   const [sqlMode, setSqlMode] = useState<'readonly' | 'standard'>(
-    m2.config_json.strict_readonly_sql === false ? 'standard' : 'readonly'
+    m2?.config_json.strict_readonly_sql === false ? 'standard' : 'readonly'
   );
   const [dlpAction, setDlpAction] = useState<'aes' | 'mask' | 'block'>(
-    m3.config_json.aes_reversible_enabled ? 'aes' : 'mask'
+    m3?.config_json.dlp_action ?? (m3?.config_json.aes_reversible_enabled === false ? 'mask' : 'aes')
   );
 
-  const gatewayBaseUrl = `http://127.0.0.1:8090/gw/${app.app_key}/v1`;
-  const displayKey = rotatedKey || app.gw_api_key_masked;
+  useEffect(() => {
+    if (m1) setBlockThreshold(m1.config_json.block_threshold ?? 0.75);
+    if (m2) setSqlMode(m2.config_json.strict_readonly_sql === false ? 'standard' : 'readonly');
+    if (m3) {
+      setDlpAction(
+        m3.config_json.dlp_action ?? (m3.config_json.aes_reversible_enabled === false ? 'mask' : 'aes')
+      );
+    }
+  }, [m1, m2, m3]);
 
-  const copyText = (text: string, label: string) => {
-    navigator.clipboard?.writeText(text);
-    message.success(`已复制 ${label}`);
-  };
-
-  const handleProbe = () => {
-    setProbing(true);
-    setTimeout(() => {
-      const res = testAppUpstream(app.id);
-      if (app.integration_status !== 'connected') {
-        sendAppTestTraffic(app.id);
-      }
-      setProbing(false);
-      message.success(`连通性正常 (${res.latency_ms}ms)`);
-    }, 320);
-  };
-
-  // Combine recent logs belonging to this app across all 3 modules
   const recentAppLogs = useMemo(() => {
+    if (!app) return [];
     const pLogs = db.promptLogs
       .filter((l) => l.app_key === app.app_key)
       .map((l) => ({
@@ -121,12 +112,49 @@ export const AppDetailPage: React.FC = () => {
         summary: l.masked_preview,
         risk: l.entity_type,
         status:
-          l.status === 'blocked' ? '已阻断' : l.status === 'encrypted' ? '加密替换' : '已脱敏',
-        statusColor: l.status === 'blocked' ? 'error' : 'blue',
+          l.status === 'blocked'
+            ? '已阻断'
+            : l.status === 'encrypted'
+            ? '加密替换'
+            : l.status === 'masked'
+            ? '已脱敏'
+            : '放行',
+        statusColor: l.status === 'blocked' ? 'error' : l.status === 'allowed' ? 'success' : 'blue',
       }));
 
     return [...pLogs, ...tLogs, ...dLogs].sort((a, b) => b.time.localeCompare(a.time)).slice(0, 8);
-  }, [app.app_key, db.dlpLogs, db.promptLogs, db.toolLogs]);
+  }, [app, db.dlpLogs, db.promptLogs, db.toolLogs]);
+
+  if (!app || !m1 || !m2 || !m3) {
+    return (
+      <div className="asg-card" style={{ padding: 48 }}>
+        <Empty description="未找到该应用" />
+        <div style={{ textAlign: 'center', marginTop: 16 }}>
+          <Button onClick={() => navigate('/apps')}>返回接入应用</Button>
+        </div>
+      </div>
+    );
+  }
+
+  const gatewayBaseUrl = `http://127.0.0.1:8090/gw/${app.app_key}/v1`;
+  const displayKey = rotatedKey || app.gw_api_key_masked;
+
+  const copyText = (text: string, label: string) => {
+    navigator.clipboard?.writeText(text);
+    message.success(`已复制 ${label}`);
+  };
+
+  const handleProbe = async () => {
+    setProbing(true);
+    try {
+      const res = await probeApp(app.id);
+      message.success(`连通性正常 (${res.latency_ms}ms)`);
+    } catch (err) {
+      message.error((err as Error).message || '探测失败');
+    } finally {
+      setProbing(false);
+    }
+  };
 
   const codeSnippets = {
     dify: `# Dify → 设置 → 模型供应商 → OpenAI-API-compatible
@@ -159,7 +187,6 @@ llm = ChatOpenAI(
         </Button>
       </div>
 
-      {/* Top Clean Info Card */}
       <div className="asg-card" style={{ padding: '20px 24px', marginBottom: 18 }}>
         <div
           style={{
@@ -187,7 +214,6 @@ llm = ChatOpenAI(
           </Space>
         </div>
 
-        {/* Gateway Base URL + Masked Key */}
         <Row gutter={[16, 12]}>
           <Col xs={24} lg={13}>
             <div
@@ -253,10 +279,14 @@ llm = ChatOpenAI(
               </div>
               <Popconfirm
                 title="重置后旧密钥立即失效，确认继续？"
-                onConfirm={() => {
-                  const res = rotateAppKey(app.id);
-                  setRotatedKey(res.rawGatewayKey);
-                  message.success('已生成新密钥，请及时替换客户端配置');
+                onConfirm={async () => {
+                  try {
+                    const res = await rotateAppKey(app.id);
+                    setRotatedKey(res.rawGatewayKey);
+                    message.success('已生成新密钥，请及时替换客户端配置');
+                  } catch (err) {
+                    message.error((err as Error).message || '重置失败');
+                  }
                 }}
               >
                 <Button size="small" icon={<ReloadOutlined />}>
@@ -268,9 +298,7 @@ llm = ChatOpenAI(
         </Row>
       </div>
 
-      {/* 3 Minimalist Protection Module Switch Cards */}
       <Row gutter={[18, 18]} style={{ marginBottom: 18 }}>
-        {/* Card 1: Prompt Guard */}
         <Col xs={24} md={8}>
           <div className="asg-card" style={{ padding: '18px 20px', height: '100%' }}>
             <div
@@ -289,9 +317,13 @@ llm = ChatOpenAI(
               </Space>
               <Switch
                 checked={m1.enabled}
-                onChange={(checked) => {
-                  updateAppModuleBinding(app.id, 'm1_prompt_guard', { enabled: checked });
-                  message.success(`Prompt 注入防护已${checked ? '开启' : '关闭'}`);
+                onChange={async (checked) => {
+                  try {
+                    await updateAppModuleBinding(app.id, 'm1_prompt_guard', { enabled: checked });
+                    message.success(`Prompt 注入防护已${checked ? '开启' : '关闭'}`);
+                  } catch (err) {
+                    message.error((err as Error).message);
+                  }
                 }}
               />
             </div>
@@ -318,18 +350,21 @@ llm = ChatOpenAI(
                 disabled={!m1.enabled}
                 value={blockThreshold}
                 onChange={setBlockThreshold}
-                onChangeComplete={(v) => {
-                  updateAppModuleBinding(app.id, 'm1_prompt_guard', {
-                    config_json: { block_threshold: v },
-                  });
-                  message.success(`拦截阈值已更新为 ${v.toFixed(2)}`);
+                onChangeComplete={async (v) => {
+                  try {
+                    await updateAppModuleBinding(app.id, 'm1_prompt_guard', {
+                      config_json: { block_threshold: v },
+                    });
+                    message.success(`拦截阈值已更新为 ${v.toFixed(2)}`);
+                  } catch (err) {
+                    message.error((err as Error).message);
+                  }
                 }}
               />
             </div>
           </div>
         </Col>
 
-        {/* Card 2: SQL & Tool Guard */}
         <Col xs={24} md={8}>
           <div className="asg-card" style={{ padding: '18px 20px', height: '100%' }}>
             <div
@@ -348,9 +383,13 @@ llm = ChatOpenAI(
               </Space>
               <Switch
                 checked={m2.enabled}
-                onChange={(checked) => {
-                  updateAppModuleBinding(app.id, 'm2_tool_sqli', { enabled: checked });
-                  message.success(`SQL 与工具防护已${checked ? '开启' : '关闭'}`);
+                onChange={async (checked) => {
+                  try {
+                    await updateAppModuleBinding(app.id, 'm2_tool_sqli', { enabled: checked });
+                    message.success(`SQL 与工具防护已${checked ? '开启' : '关闭'}`);
+                  } catch (err) {
+                    message.error((err as Error).message);
+                  }
                 }}
               />
             </div>
@@ -361,12 +400,16 @@ llm = ChatOpenAI(
                 style={{ width: '100%' }}
                 disabled={!m2.enabled}
                 value={sqlMode}
-                onChange={(v) => {
+                onChange={async (v) => {
                   setSqlMode(v);
-                  updateAppModuleBinding(app.id, 'm2_tool_sqli', {
-                    config_json: { strict_readonly_sql: v === 'readonly' },
-                  });
-                  message.success('已更新 SQL 防护策略');
+                  try {
+                    await updateAppModuleBinding(app.id, 'm2_tool_sqli', {
+                      config_json: { strict_readonly_sql: v === 'readonly' },
+                    });
+                    message.success('已更新 SQL 防护策略');
+                  } catch (err) {
+                    message.error((err as Error).message);
+                  }
                 }}
                 options={[
                   { value: 'readonly', label: '严格只读（禁止写删与注入）' },
@@ -377,7 +420,6 @@ llm = ChatOpenAI(
           </div>
         </Col>
 
-        {/* Card 3: DLP Guard */}
         <Col xs={24} md={8}>
           <div className="asg-card" style={{ padding: '18px 20px', height: '100%' }}>
             <div
@@ -396,9 +438,13 @@ llm = ChatOpenAI(
               </Space>
               <Switch
                 checked={m3.enabled}
-                onChange={(checked) => {
-                  updateAppModuleBinding(app.id, 'm3_dlp_audit', { enabled: checked });
-                  message.success(`数据脱敏防护已${checked ? '开启' : '关闭'}`);
+                onChange={async (checked) => {
+                  try {
+                    await updateAppModuleBinding(app.id, 'm3_dlp_audit', { enabled: checked });
+                    message.success(`数据脱敏防护已${checked ? '开启' : '关闭'}`);
+                  } catch (err) {
+                    message.error((err as Error).message);
+                  }
                 }}
               />
             </div>
@@ -409,12 +455,19 @@ llm = ChatOpenAI(
                 style={{ width: '100%' }}
                 disabled={!m3.enabled}
                 value={dlpAction}
-                onChange={(v) => {
+                onChange={async (v) => {
                   setDlpAction(v);
-                  updateAppModuleBinding(app.id, 'm3_dlp_audit', {
-                    config_json: { aes_reversible_enabled: v === 'aes' },
-                  });
-                  message.success('已更新脱敏处理方式');
+                  try {
+                    await updateAppModuleBinding(app.id, 'm3_dlp_audit', {
+                      config_json: {
+                        dlp_action: v,
+                        aes_reversible_enabled: v === 'aes',
+                      },
+                    });
+                    message.success('已更新脱敏处理方式');
+                  } catch (err) {
+                    message.error((err as Error).message);
+                  }
                 }}
                 options={[
                   { value: 'aes', label: 'AES 加密替换（自动还原）' },
@@ -427,7 +480,6 @@ llm = ChatOpenAI(
         </Col>
       </Row>
 
-      {/* Bottom: Recent App Detection Logs */}
       <div className="asg-card">
         <div className="asg-card-header" style={{ padding: '14px 20px' }}>
           <span style={{ fontWeight: 700, fontSize: 15, color: '#0f172a' }}>近期检测日志</span>
@@ -476,7 +528,6 @@ llm = ChatOpenAI(
         </div>
       </div>
 
-      {/* Integration Code Modal */}
       <Modal
         open={codeModalOpen}
         title="接入代码示例"

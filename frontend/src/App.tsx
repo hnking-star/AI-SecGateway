@@ -1,6 +1,6 @@
 import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { ConfigProvider } from 'antd';
+import { App as AntdApp, ConfigProvider } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { AppProvider } from './store/AppContext';
 import { ConsoleLayout } from './components/ConsoleLayout';
@@ -36,26 +36,28 @@ export const App: React.FC = () => {
         },
       }}
     >
-      <AppProvider>
-        <BrowserRouter>
-          <Routes>
-            <Route path="/login" element={<LoginPage />} />
-            <Route element={<ConsoleLayout />}>
-              <Route path="/" element={<Navigate to="/apps" replace />} />
-              <Route path="/apps" element={<AppsPage />} />
-              <Route path="/apps/:appId" element={<AppDetailPage />} />
-              <Route path="/modules/prompt-guard" element={<PromptGuardPage />} />
-              <Route path="/modules/tool-guard" element={<ToolGuardPage />} />
-              <Route path="/modules/dlp-guard" element={<DlpGuardPage />} />
-              <Route path="/modules/dlp-audit" element={<Navigate to="/modules/dlp-guard" replace />} />
-              <Route path="/settings" element={<SettingsPage />} />
-              <Route path="/guard-channels" element={<Navigate to="/settings?tab=models" replace />} />
-              <Route path="/settings/users" element={<Navigate to="/settings?tab=users" replace />} />
-            </Route>
-            <Route path="*" element={<Navigate to="/apps" replace />} />
-          </Routes>
-        </BrowserRouter>
-      </AppProvider>
+      <AntdApp>
+        <AppProvider>
+          <BrowserRouter>
+            <Routes>
+              <Route path="/login" element={<LoginPage />} />
+              <Route element={<ConsoleLayout />}>
+                <Route path="/" element={<Navigate to="/apps" replace />} />
+                <Route path="/apps" element={<AppsPage />} />
+                <Route path="/apps/:appId" element={<AppDetailPage />} />
+                <Route path="/modules/prompt-guard" element={<PromptGuardPage />} />
+                <Route path="/modules/tool-guard" element={<ToolGuardPage />} />
+                <Route path="/modules/dlp-guard" element={<DlpGuardPage />} />
+                <Route path="/modules/dlp-audit" element={<Navigate to="/modules/dlp-guard" replace />} />
+                <Route path="/settings" element={<SettingsPage />} />
+                <Route path="/guard-channels" element={<Navigate to="/settings?tab=models" replace />} />
+                <Route path="/settings/users" element={<Navigate to="/settings?tab=users" replace />} />
+              </Route>
+              <Route path="*" element={<Navigate to="/apps" replace />} />
+            </Routes>
+          </BrowserRouter>
+        </AppProvider>
+      </AntdApp>
     </ConfigProvider>
   );
 };

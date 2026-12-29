@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { Avatar, Button, Dropdown, Layout, Menu, message } from 'antd';
+import { App as AntdApp, Avatar, Button, Dropdown, Layout, Menu, Spin } from 'antd';
 import type { MenuProps } from 'antd';
 import {
   AppstoreOutlined,
@@ -13,7 +13,6 @@ import {
   ReloadOutlined,
   SafetyCertificateOutlined,
   SettingOutlined,
-  SwapOutlined,
 } from '@ant-design/icons';
 import { useAppStore } from '../store/AppContext';
 import { UserRole } from '../types';
@@ -29,10 +28,27 @@ const ROUTE_TITLES: Record<string, string> = {
 };
 
 export const ConsoleLayout: React.FC = () => {
+  const { message } = AntdApp.useApp();
   const [collapsed, setCollapsed] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
-  const { session, loginAsRole, logout, resetDemoData } = useAppStore();
+  const { session, authReady, logout, refreshAll } = useAppStore();
+
+  if (!authReady) {
+    return (
+      <div
+        style={{
+          minHeight: '100vh',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          background: 'var(--asg-bg)',
+        }}
+      >
+        <Spin size="large" />
+      </div>
+    );
+  }
 
   if (!session.loggedIn) {
     return <Navigate to="/login" replace />;
@@ -74,45 +90,21 @@ export const ConsoleLayout: React.FC = () => {
     },
   ];
 
-  const handleRoleChange = (role: UserRole) => {
-    loginAsRole(role);
-    const labelMap: Record<UserRole, string> = {
-      admin: '安全管理员',
-      employee: '普通研发',
-      guest: '只读访客',
-    };
-    message.success(`已切换角色：${labelMap[role]}`);
-  };
-
   const userMenu: MenuProps['items'] = [
     {
-      key: 'role_admin',
-      icon: <SwapOutlined />,
-      label: '切换为 安全管理员 (admin)',
-      onClick: () => handleRoleChange('admin'),
-    },
-    {
-      key: 'role_employee',
-      icon: <SwapOutlined />,
-      label: '切换为 普通研发 (employee)',
-      onClick: () => handleRoleChange('employee'),
-    },
-    {
-      key: 'role_guest',
-      icon: <SwapOutlined />,
-      label: '切换为 只读访客 (guest)',
-      onClick: () => handleRoleChange('guest'),
-    },
-    { type: 'divider' },
-    {
-      key: 'reset_demo',
+      key: 'refresh',
       icon: <ReloadOutlined />,
-      label: '重置演示数据',
-      onClick: () => {
-        resetDemoData();
-        message.success('已重置本地演示数据');
+      label: '刷新数据',
+      onClick: async () => {
+        try {
+          await refreshAll();
+          message.success('已同步最新数据');
+        } catch (err) {
+          message.error((err as Error).message);
+        }
       },
     },
+    { type: 'divider' },
     {
       key: 'logout',
       icon: <LogoutOutlined />,
@@ -120,7 +112,7 @@ export const ConsoleLayout: React.FC = () => {
       label: '退出登录',
       onClick: () => {
         logout();
-        navigate('/login');
+        navigate('/login', { replace: true });
       },
     },
   ];
@@ -263,7 +255,7 @@ export const ConsoleLayout: React.FC = () => {
               </Avatar>
               <div>
                 <div style={{ fontSize: 12.5, fontWeight: 600, color: '#0f172a' }}>
-                  {session.username || 'sec_admin'}
+                  {session.username}
                 </div>
                 <div style={{ fontSize: 11, color: '#64748b' }}>{roleLabel[session.role]}</div>
               </div>

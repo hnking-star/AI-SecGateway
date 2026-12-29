@@ -1,42 +1,45 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Button, Card, Divider, Form, Input, message } from 'antd';
+import { Navigate, useNavigate } from 'react-router-dom';
+import { App as AntdApp, Button, Card, Divider, Form, Input } from 'antd';
 import { LockOutlined, UserOutlined } from '@ant-design/icons';
 import { useAppStore } from '../store/AppContext';
 import { UserRole } from '../types';
 
 const DEMO_ACCOUNTS: { role: UserRole; label: string; username: string; password: string }[] = [
-  { role: 'admin', label: '管理员', username: 'sec_admin', password: 'Admin@2026' },
-  { role: 'employee', label: '研发', username: 'emp_chenhao', password: 'Dev@2026' },
-  { role: 'guest', label: '访客', username: 'guest_auditor', password: 'Guest@2026' },
+  { role: 'admin', label: '管理员', username: 'sec_admin', password: 'admin123' },
+  { role: 'employee', label: '研发', username: 'emp_chenhao', password: 'emp123' },
+  { role: 'guest', label: '访客', username: 'guest_auditor', password: 'guest123' },
 ];
 
 export const LoginPage: React.FC = () => {
+  const { message } = AntdApp.useApp();
   const navigate = useNavigate();
-  const { loginAsRole } = useAppStore();
+  const { session, authReady, login } = useAppStore();
   const [form] = Form.useForm();
   const [loading, setLoading] = useState(false);
   const [selectedRole, setSelectedRole] = useState<UserRole>('admin');
 
-  const handleSubmit = (values: { username: string; password: string }) => {
+  if (authReady && session.loggedIn) {
+    return <Navigate to="/apps" replace />;
+  }
+
+  const handleSubmit = async (values: { username: string; password: string }) => {
     setLoading(true);
-    setTimeout(() => {
-      const role: UserRole = values.username.includes('guest')
-        ? 'guest'
-        : values.username.includes('emp')
-        ? 'employee'
-        : 'admin';
-      loginAsRole(role, values.username);
-      setLoading(false);
-      message.success(`登录成功，欢迎 ${values.username}`);
+    try {
+      const user = await login(values.username, values.password);
+      message.success(`登录成功，欢迎 ${user.display_name}`);
       navigate('/apps', { replace: true });
-    }, 220);
+    } catch (err) {
+      message.error((err as Error).message || '登录失败');
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleQuickFill = (acc: (typeof DEMO_ACCOUNTS)[number]) => {
     setSelectedRole(acc.role);
     form.setFieldsValue({ username: acc.username, password: acc.password });
-    message.info(`已填入${acc.label}体验账号 (${acc.username})`);
+    message.info(`已填入${acc.label}默认账号 (${acc.username})`);
   };
 
   return (
@@ -61,7 +64,6 @@ export const LoginPage: React.FC = () => {
         }}
         styles={{ body: { padding: '34px 32px 28px' } }}
       >
-        {/* Clean Brand Header */}
         <div
           style={{
             display: 'flex',
@@ -101,12 +103,11 @@ export const LoginPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Credentials Form */}
         <Form
           form={form}
           layout="vertical"
           requiredMark={false}
-          initialValues={{ username: 'sec_admin', password: 'Admin@2026' }}
+          initialValues={{ username: 'sec_admin', password: 'admin123' }}
           onFinish={handleSubmit}
         >
           <Form.Item name="username" label="账号" rules={[{ required: true, message: '请输入账号' }]}>
@@ -135,9 +136,8 @@ export const LoginPage: React.FC = () => {
           </Button>
         </Form>
 
-        {/* Lightweight Demo Account Quick Fill */}
         <Divider style={{ margin: '22px 0 14px', fontSize: 12, color: '#94a3b8', fontWeight: 400 }}>
-          体验账号快捷填入
+          默认账号快捷填入
         </Divider>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>

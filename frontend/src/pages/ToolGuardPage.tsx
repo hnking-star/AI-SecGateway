@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
+  Alert,
+  App as AntdApp,
   Button,
   Checkbox,
   Col,
@@ -8,7 +10,6 @@ import {
   Form,
   Input,
   InputNumber,
-  message,
   Modal,
   Popconfirm,
   Row,
@@ -29,7 +30,6 @@ import {
 } from '@ant-design/icons';
 import { useAppStore } from '../store/AppContext';
 import { SqliToolRule, ToolDetectionLog, ToolRegistryItem, ToolTestResult, UserRole } from '../types';
-import { runToolGuardEngine } from '../store/mockDb';
 
 const TOOL_TEST_PRESETS = [
   {
@@ -84,6 +84,7 @@ const ATTACK_TYPE_MAP: Record<string, { label: string; color: string }> = {
 };
 
 export const ToolGuardPage: React.FC = () => {
+  const { message } = AntdApp.useApp();
   const [searchParams, setSearchParams] = useSearchParams();
   const {
     db,
@@ -103,44 +104,45 @@ export const ToolGuardPage: React.FC = () => {
   const [ruleSubView, setRuleSubView] = useState<'sqli' | 'tools'>('sqli');
   const [logStatusFilter, setLogStatusFilter] = useState<string>('all');
 
-  // Lightweight Quick Test Drawer
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const [testTool, setTestTool] = useState<string>(TOOL_TEST_PRESETS[0].tool);
   const [testRole, setTestRole] = useState<UserRole>('employee');
   const [testArgs, setTestArgs] = useState<string>(TOOL_TEST_PRESETS[0].args);
-  const [testResult, setTestResult] = useState<ToolTestResult>(() =>
-    runToolGuardEngine(
-      TOOL_TEST_PRESETS[0].tool,
-      'employee',
-      'emp_chenhao',
-      JSON.parse(TOOL_TEST_PRESETS[0].args),
-      db.toolRegistry,
-      db.sqliRules
-    )
-  );
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<ToolTestResult | null>(null);
 
-  // Modals
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
   const [editingRule, setEditingRule] = useState<SqliToolRule | null>(null);
+  const [savingRule, setSavingRule] = useState(false);
   const [ruleForm] = Form.useForm();
 
   const [toolModalOpen, setToolModalOpen] = useState(false);
   const [editingTool, setEditingTool] = useState<ToolRegistryItem | null>(null);
+  const [savingTool, setSavingTool] = useState(false);
   const [toolForm] = Form.useForm();
 
   const filteredLogs = useMemo(
-    () =>
-      db.toolLogs.filter((l) => logStatusFilter === 'all' || l.status === logStatusFilter),
+    () => db.toolLogs.filter((l) => logStatusFilter === 'all' || l.status === logStatusFilter),
     [db.toolLogs, logStatusFilter]
   );
 
-  const handleRunTest = (tName = testTool, role = testRole, argsStr = testArgs) => {
+  const handleRunTest = async (tName = testTool, role = testRole, argsStr = testArgs) => {
+    let parsed: Record<string, unknown>;
     try {
-      const parsed = JSON.parse(argsStr);
-      const res = runToolTest(tName, role, role === 'admin' ? 'sec_admin' : 'emp_chenhao', parsed, false);
-      setTestResult(res);
+      parsed = JSON.parse(argsStr);
     } catch {
       message.error('参数需为合法 JSON 格式');
+      return;
+    }
+    setTesting(true);
+    try {
+      const res = await runToolTest(tName, role, parsed);
+      setTestResult(res);
+      message.success('已调用后端占位扫描器并记录日志');
+    } catch (err) {
+      message.error((err as Error).message || '测试请求失败');
+    } finally {
+      setTesting(false);
     }
   };
 
@@ -156,14 +158,21 @@ export const ToolGuardPage: React.FC = () => {
 
   const handleSaveRule = async () => {
     const v = await ruleForm.validateFields();
-    if (editingRule) {
-      updateSqliRule(editingRule.id, v);
-      message.success('已更新规则');
-    } else {
-      createSqliRule({ ...v, description: v.description || '' });
-      message.success('已新增规则');
+    setSavingRule(true);
+    try {
+      if (editingRule) {
+        await updateSqliRule(editingRule.id, v);
+        message.success('已更新规则');
+      } else {
+        await createSqliRule({ ...v, description: v.description || '' });
+        message.success('已新增规则');
+      }
+      setRuleModalOpen(false);
+    } catch (err) {
+      message.error((err as Error).message || '保存失败');
+    } finally {
+      setSavingRule(false);
     }
-    setRuleModalOpen(false);
   };
 
   const openToolModal = (tool?: ToolRegistryItem) => {
@@ -184,25 +193,31 @@ export const ToolGuardPage: React.FC = () => {
 
   const handleSaveTool = async () => {
     const v = await toolForm.validateFields();
-    const payload = {
-      ...v,
-      description: v.description || '',
-      identity_fields: editingTool?.identity_fields || [],
-      arg_schema_json: editingTool?.arg_schema_json || '{}',
-    };
-    if (editingTool) {
-      updateTool(editingTool.id, payload);
-      message.success('已更新工具权限');
-    } else {
-      createTool(payload);
-      message.success('已注册工具');
+    setSavingTool(true);
+    try {
+      const payload = {
+        ...v,
+        category: v.category || 'database',
+        description: v.description || '',
+        enabled: v.enabled ?? true,
+      };
+      if (editingTool) {
+        await updateTool(editingTool.id, payload);
+        message.success('已更新工具权限');
+      } else {
+        await createTool(payload);
+        message.success('已注册工具');
+      }
+      setToolModalOpen(false);
+    } catch (err) {
+      message.error((err as Error).message || '保存失败');
+    } finally {
+      setSavingTool(false);
     }
-    setToolModalOpen(false);
   };
 
   return (
     <div>
-      {/* Clean Page Action Bar */}
       <div
         style={{
           display: 'flex',
@@ -230,7 +245,6 @@ export const ToolGuardPage: React.FC = () => {
         </Space>
       </div>
 
-      {/* Main 2-Tab Card */}
       <div className="asg-card" style={{ padding: '6px 22px 20px' }}>
         <Tabs
           activeKey={activeTab}
@@ -313,7 +327,13 @@ export const ToolGuardPage: React.FC = () => {
                             <Switch
                               size="small"
                               checked={r.enabled}
-                              onChange={() => toggleSqliRule(r.id)}
+                              onChange={async () => {
+                                try {
+                                  await toggleSqliRule(r.id);
+                                } catch (err) {
+                                  message.error((err as Error).message);
+                                }
+                              }}
                             />
                           ),
                         },
@@ -323,7 +343,17 @@ export const ToolGuardPage: React.FC = () => {
                           render: (_, r) => (
                             <Space size={6}>
                               <Button size="small" type="text" icon={<EditOutlined />} onClick={() => openRuleModal(r)} />
-                              <Popconfirm title="确认删除该规则？" onConfirm={() => deleteSqliRule(r.id)}>
+                              <Popconfirm
+                                title="确认删除该规则？"
+                                onConfirm={async () => {
+                                  try {
+                                    await deleteSqliRule(r.id);
+                                    message.success('已删除规则');
+                                  } catch (err) {
+                                    message.error((err as Error).message);
+                                  }
+                                }}
+                              >
                                 <Button size="small" type="text" danger icon={<DeleteOutlined />} />
                               </Popconfirm>
                             </Space>
@@ -385,7 +415,17 @@ export const ToolGuardPage: React.FC = () => {
                           title: '启用',
                           width: 72,
                           render: (_, t) => (
-                            <Switch size="small" checked={t.enabled} onChange={() => toggleTool(t.id)} />
+                            <Switch
+                              size="small"
+                              checked={t.enabled}
+                              onChange={async () => {
+                                try {
+                                  await toggleTool(t.id);
+                                } catch (err) {
+                                  message.error((err as Error).message);
+                                }
+                              }}
+                            />
                           ),
                         },
                         {
@@ -394,7 +434,17 @@ export const ToolGuardPage: React.FC = () => {
                           render: (_, t) => (
                             <Space size={6}>
                               <Button size="small" type="text" icon={<EditOutlined />} onClick={() => openToolModal(t)} />
-                              <Popconfirm title={`确认删除工具「${t.tool_name}」？`} onConfirm={() => deleteTool(t.id)}>
+                              <Popconfirm
+                                title={`确认删除工具「${t.tool_name}」？`}
+                                onConfirm={async () => {
+                                  try {
+                                    await deleteTool(t.id);
+                                    message.success('已删除工具');
+                                  } catch (err) {
+                                    message.error((err as Error).message);
+                                  }
+                                }}
+                              >
                                 <Button size="small" type="text" danger icon={<DeleteOutlined />} />
                               </Popconfirm>
                             </Space>
@@ -475,7 +525,7 @@ export const ToolGuardPage: React.FC = () => {
                       {
                         title: '命中风险特征',
                         dataIndex: 'risk_feature',
-                        width: 215,
+                        width: 225,
                         ellipsis: true,
                       },
                       {
@@ -504,7 +554,8 @@ export const ToolGuardPage: React.FC = () => {
                             approved: { color: 'success', text: '已批准' },
                             rejected: { color: 'error', text: '已驳回' },
                           };
-                          return <Tag color={map[st].color} style={{ margin: 0 }}>{map[st].text}</Tag>;
+                          const item = map[st] || { color: 'default', text: st };
+                          return <Tag color={item.color} style={{ margin: 0 }}>{item.text}</Tag>;
                         },
                       },
                       {
@@ -516,9 +567,13 @@ export const ToolGuardPage: React.FC = () => {
                               <Button
                                 size="small"
                                 type="primary"
-                                onClick={() => {
-                                  reviewToolLog(row.id, 'approved');
-                                  message.success('已批准放行执行');
+                                onClick={async () => {
+                                  try {
+                                    await reviewToolLog(row.id, 'approved');
+                                    message.success('已批准放行执行');
+                                  } catch (err) {
+                                    message.error((err as Error).message);
+                                  }
                                 }}
                               >
                                 批准
@@ -526,9 +581,13 @@ export const ToolGuardPage: React.FC = () => {
                               <Button
                                 size="small"
                                 danger
-                                onClick={() => {
-                                  reviewToolLog(row.id, 'rejected');
-                                  message.info('已驳回调用');
+                                onClick={async () => {
+                                  try {
+                                    await reviewToolLog(row.id, 'rejected');
+                                    message.info('已驳回调用');
+                                  } catch (err) {
+                                    message.error((err as Error).message);
+                                  }
                                 }}
                               >
                                 驳回
@@ -547,13 +606,20 @@ export const ToolGuardPage: React.FC = () => {
         />
       </div>
 
-      {/* Right-Side Quick Test Drawer */}
       <Drawer
         open={drawerOpen}
         title="SQL 与工具参数快速测试"
         onClose={() => setDrawerOpen(false)}
-        width={480}
+        size={480}
       >
+        <Alert
+          type="info"
+          showIcon
+          title="扫描逻辑待接入 · 默认放行"
+          description="当前调用后端 modules/sql_tool_scanner.py 占位函数并返回放行结果，同时持久化写入一条检测日志。"
+          style={{ marginBottom: 14 }}
+        />
+
         <div style={{ marginBottom: 12 }}>
           <div style={{ fontSize: 12.5, color: '#64748b', marginBottom: 8 }}>快捷示例</div>
           <Space wrap size={6}>
@@ -566,7 +632,6 @@ export const ToolGuardPage: React.FC = () => {
                   setTestTool(p.tool);
                   setTestRole(p.role);
                   setTestArgs(p.args);
-                  handleRunTest(p.tool, p.role, p.args);
                 }}
               >
                 {p.label}
@@ -613,65 +678,59 @@ export const ToolGuardPage: React.FC = () => {
           type="primary"
           block
           icon={<PlayCircleOutlined />}
+          loading={testing}
           onClick={() => handleRunTest()}
           style={{ height: 38, fontWeight: 600, marginBottom: 18 }}
         >
           开始检测
         </Button>
 
-        <div
-          style={{
-            padding: 16,
-            borderRadius: 10,
-            border: '1px solid #e2e8f0',
-            background: '#f8fafc',
-          }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-            <span style={{ fontWeight: 700, fontSize: 14 }}>检测结论</span>
-            <Space size={8}>
-              <Tag className="mono" color={testResult.risk_score >= 0.8 ? 'error' : 'success'} style={{ margin: 0 }}>
-                风险 {testResult.risk_score.toFixed(2)}
-              </Tag>
-              <Tag
-                color={
-                  testResult.decision === 'block'
-                    ? 'error'
-                    : testResult.decision === 'pending_approval'
-                    ? 'purple'
-                    : 'success'
-                }
-                style={{ margin: 0, fontWeight: 700 }}
-              >
-                {testResult.decision === 'block'
-                  ? '已拦截'
-                  : testResult.decision === 'pending_approval'
-                  ? '需审批'
-                  : '放行'}
-              </Tag>
-            </Space>
-          </div>
-          <div style={{ fontSize: 12.5, color: '#334155', lineHeight: 1.6, marginBottom: 8 }}>
-            {testResult.summary}
-          </div>
-          {testResult.ast_nodes.length > 0 && (
-            <Space direction="vertical" size={6} style={{ width: '100%' }}>
-              {testResult.ast_nodes.map((n, i) => (
-                <Tag key={i} color="red" style={{ margin: 0, padding: '3px 8px' }}>
-                  {n.rule_name}：{n.expression}
+        {testResult && (
+          <div
+            style={{
+              padding: 16,
+              borderRadius: 10,
+              border: '1px solid #e2e8f0',
+              background: '#f8fafc',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <span style={{ fontWeight: 700, fontSize: 14 }}>检测结论</span>
+              <Space size={8}>
+                <Tag className="mono" color={testResult.risk_score >= 0.8 ? 'error' : 'success'} style={{ margin: 0 }}>
+                  风险 {testResult.risk_score.toFixed(2)}
                 </Tag>
-              ))}
-            </Space>
-          )}
-        </div>
+                <Tag
+                  color={
+                    testResult.decision === 'block'
+                      ? 'error'
+                      : testResult.decision === 'pending_approval'
+                      ? 'purple'
+                      : 'success'
+                  }
+                  style={{ margin: 0, fontWeight: 700 }}
+                >
+                  {testResult.decision === 'block'
+                    ? '已拦截'
+                    : testResult.decision === 'pending_approval'
+                    ? '需审批'
+                    : '放行'}
+                </Tag>
+              </Space>
+            </div>
+            <div style={{ fontSize: 12.5, color: '#334155', lineHeight: 1.6 }}>
+              {testResult.reason}
+            </div>
+          </div>
+        )}
       </Drawer>
 
-      {/* SQLi Rule Modal */}
       <Modal
         open={ruleModalOpen}
         title={editingRule ? '编辑防护规则' : '新增防护规则'}
         onCancel={() => setRuleModalOpen(false)}
         onOk={handleSaveRule}
+        confirmLoading={savingRule}
         width={520}
       >
         <Form form={ruleForm} layout="vertical" style={{ marginTop: 12 }}>
@@ -714,12 +773,12 @@ export const ToolGuardPage: React.FC = () => {
         </Form>
       </Modal>
 
-      {/* Tool Whitelist Modal */}
       <Modal
         open={toolModalOpen}
         title={editingTool ? '编辑工具权限' : '新增白名单工具'}
         onCancel={() => setToolModalOpen(false)}
         onOk={handleSaveTool}
+        confirmLoading={savingTool}
         width={520}
       >
         <Form form={toolForm} layout="vertical" style={{ marginTop: 12 }}>

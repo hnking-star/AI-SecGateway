@@ -1,12 +1,12 @@
 import React, { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
+  App as AntdApp,
   Button,
   Col,
   Form,
   Input,
   InputNumber,
-  message,
   Modal,
   Popconfirm,
   Row,
@@ -31,6 +31,7 @@ import { GuardChannel, User, UserRole } from '../types';
 import { RoleBadge } from '../components/PlatformBadge';
 
 export const SettingsPage: React.FC = () => {
+  const { message } = AntdApp.useApp();
   const [searchParams, setSearchParams] = useSearchParams();
   const {
     db,
@@ -49,14 +50,14 @@ export const SettingsPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<string>(searchParams.get('tab') || 'models');
   const [testingId, setTestingId] = useState<string | null>(null);
 
-  // Guard Channel modal
   const [channelModalOpen, setChannelModalOpen] = useState(false);
   const [editingChannel, setEditingChannel] = useState<GuardChannel | null>(null);
+  const [savingChannel, setSavingChannel] = useState(false);
   const [channelForm] = Form.useForm();
 
-  // User modal
   const [userModalOpen, setUserModalOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<User | null>(null);
+  const [savingUser, setSavingUser] = useState(false);
   const [userForm] = Form.useForm();
 
   const openChannelModal = (ch?: GuardChannel) => {
@@ -76,41 +77,49 @@ export const SettingsPage: React.FC = () => {
 
   const handleSaveChannel = async () => {
     const v = await channelForm.validateFields();
-    if (editingChannel) {
-      updateGuardChannel(editingChannel.id, v);
-      message.success(`已更新模型渠道「${v.name}」`);
-    } else {
-      createGuardChannel({
-        name: v.name,
-        provider: v.provider,
-        base_url: v.base_url,
-        api_key_masked: v.api_key
-          ? `${v.api_key.slice(0, 6)}••••••••${v.api_key.slice(-4)}`
-          : 'sk-guard••••••••99ab',
-        model_name: v.model_name,
-        priority: v.priority,
-        timeout_ms: v.timeout_ms,
-        enabled: true,
-        description: '',
-      });
-      message.success(`已新增模型渠道「${v.name}」`);
+    setSavingChannel(true);
+    try {
+      if (editingChannel) {
+        await updateGuardChannel(editingChannel.id, v);
+        message.success(`已更新模型渠道「${v.name}」`);
+      } else {
+        await createGuardChannel({
+          name: v.name,
+          provider: v.provider,
+          base_url: v.base_url,
+          api_key: v.api_key,
+          model_name: v.model_name,
+          priority: v.priority,
+          timeout_ms: v.timeout_ms,
+          enabled: true,
+        });
+        message.success(`已新增模型渠道「${v.name}」`);
+      }
+      setChannelModalOpen(false);
+    } catch (err) {
+      message.error((err as Error).message || '保存失败');
+    } finally {
+      setSavingChannel(false);
     }
-    setChannelModalOpen(false);
   };
 
-  const handleTestChannel = (ch: GuardChannel) => {
+  const handleTestChannel = async (ch: GuardChannel) => {
     setTestingId(ch.id);
-    setTimeout(() => {
-      const res = testGuardChannel(ch.id);
-      setTestingId(null);
+    try {
+      const res = await testGuardChannel(ch.id);
       message.success(`「${ch.name}」连接正常 (${res.latency_ms}ms)`);
-    }, 320);
+    } catch (err) {
+      message.error((err as Error).message || '探测失败');
+    } finally {
+      setTestingId(null);
+    }
   };
 
   const openUserModal = (u?: User) => {
     setEditingUser(u || null);
-    if (u) userForm.setFieldsValue(u);
-    else {
+    if (u) {
+      userForm.setFieldsValue({ ...u, password: '' });
+    } else {
       userForm.resetFields();
       userForm.setFieldsValue({ role: 'employee', enabled: true });
     }
@@ -119,26 +128,39 @@ export const SettingsPage: React.FC = () => {
 
   const handleSaveUser = async () => {
     const v = await userForm.validateFields();
-    if (editingUser) {
-      updateUser(editingUser.id, v);
-      message.success(`已更新账号「${v.username}」`);
-    } else {
-      createUser({
-        username: v.username,
-        display_name: v.display_name,
-        email: v.email,
-        department: v.department || '研发部',
-        role: v.role,
-        enabled: v.enabled ?? true,
-      });
-      message.success(`已创建账号「${v.username}」`);
+    setSavingUser(true);
+    try {
+      if (editingUser) {
+        await updateUser(editingUser.id, {
+          display_name: v.display_name,
+          email: v.email,
+          department: v.department || '',
+          role: v.role,
+          password: v.password || undefined,
+        });
+        message.success(`已更新账号「${v.username}」`);
+      } else {
+        await createUser({
+          username: v.username,
+          password: v.password || '123456',
+          display_name: v.display_name,
+          email: v.email,
+          department: v.department || '研发部',
+          role: v.role,
+          enabled: v.enabled ?? true,
+        });
+        message.success(`已创建账号「${v.username}」`);
+      }
+      setUserModalOpen(false);
+    } catch (err) {
+      message.error((err as Error).message || '保存失败');
+    } finally {
+      setSavingUser(false);
     }
-    setUserModalOpen(false);
   };
 
   return (
     <div>
-      {/* Clean Page Action Bar */}
       <div
         style={{
           display: 'flex',
@@ -159,7 +181,6 @@ export const SettingsPage: React.FC = () => {
         </Button>
       </div>
 
-      {/* Main 2-Tab Card */}
       <div className="asg-card" style={{ padding: '6px 22px 20px' }}>
         <Tabs
           activeKey={activeTab}
@@ -255,7 +276,13 @@ export const SettingsPage: React.FC = () => {
                         <Switch
                           size="small"
                           checked={ch.enabled}
-                          onChange={() => toggleGuardChannel(ch.id)}
+                          onChange={async () => {
+                            try {
+                              await toggleGuardChannel(ch.id);
+                            } catch (err) {
+                              message.error((err as Error).message);
+                            }
+                          }}
                         />
                       ),
                     },
@@ -280,9 +307,13 @@ export const SettingsPage: React.FC = () => {
                           />
                           <Popconfirm
                             title={`确认删除渠道「${ch.name}」？`}
-                            onConfirm={() => {
-                              deleteGuardChannel(ch.id);
-                              message.success('已删除渠道');
+                            onConfirm={async () => {
+                              try {
+                                await deleteGuardChannel(ch.id);
+                                message.success('已删除渠道');
+                              } catch (err) {
+                                message.error((err as Error).message);
+                              }
                             }}
                           >
                             <Button size="small" type="text" danger icon={<DeleteOutlined />} />
@@ -335,7 +366,17 @@ export const SettingsPage: React.FC = () => {
                       title: '启用',
                       width: 74,
                       render: (_, u) => (
-                        <Switch size="small" checked={u.enabled} onChange={() => toggleUser(u.id)} />
+                        <Switch
+                          size="small"
+                          checked={u.enabled}
+                          onChange={async () => {
+                            try {
+                              await toggleUser(u.id);
+                            } catch (err) {
+                              message.error((err as Error).message);
+                            }
+                          }}
+                        />
                       ),
                     },
                     {
@@ -351,9 +392,13 @@ export const SettingsPage: React.FC = () => {
                           />
                           <Popconfirm
                             title={`确认删除账号「${u.username}」？`}
-                            onConfirm={() => {
-                              deleteUser(u.id);
-                              message.success('已删除账号');
+                            onConfirm={async () => {
+                              try {
+                                await deleteUser(u.id);
+                                message.success('已删除账号');
+                              } catch (err) {
+                                message.error((err as Error).message);
+                              }
                             }}
                           >
                             <Button size="small" type="text" danger icon={<DeleteOutlined />} />
@@ -369,12 +414,12 @@ export const SettingsPage: React.FC = () => {
         />
       </div>
 
-      {/* Model Channel Modal */}
       <Modal
         open={channelModalOpen}
         title={editingChannel ? '编辑检测模型渠道' : '新增三方检测模型'}
         onCancel={() => setChannelModalOpen(false)}
         onOk={handleSaveChannel}
+        confirmLoading={savingChannel}
         width={520}
       >
         <Form form={channelForm} layout="vertical" style={{ marginTop: 12 }}>
@@ -426,12 +471,12 @@ export const SettingsPage: React.FC = () => {
         </Form>
       </Modal>
 
-      {/* User Modal */}
       <Modal
         open={userModalOpen}
         title={editingUser ? '编辑账号' : '新建账号'}
         onCancel={() => setUserModalOpen(false)}
         onOk={handleSaveUser}
+        confirmLoading={savingUser}
         width={480}
       >
         <Form form={userForm} layout="vertical" style={{ marginTop: 12 }}>
@@ -467,6 +512,12 @@ export const SettingsPage: React.FC = () => {
           </Row>
           <Form.Item name="email" label="邮箱" rules={[{ required: true }]}>
             <Input />
+          </Form.Item>
+          <Form.Item
+            name="password"
+            label={editingUser ? '重置密码（留空则不修改）' : '初始密码（留空默认 123456）'}
+          >
+            <Input.Password placeholder={editingUser ? '留空保持原密码' : '默认 123456'} />
           </Form.Item>
         </Form>
       </Modal>

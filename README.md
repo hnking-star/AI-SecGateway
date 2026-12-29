@@ -1,14 +1,56 @@
 # AI-SecGateway（大模型与智能体安全防护网关）
 
-《信息安全实践（Ⅳ）》课程小组项目骨架。对外兼容 OpenAI `/v1/chat/completions` 反向代理与 `/api/tool/proxy` 工具安全网关，第三方 Agent 平台修改 `Base URL` 即可接入。
+《信息安全实践（Ⅳ）》课程小组项目基础工程骨架，已完成 **React 控制台 + FastAPI 控制面/数据面骨架 + SQLite 持久化** 全链路打通。具体安全扫描检测算法已抽离为干净的占位模块（Stub），供小组成员按模块并行开发接入。
 
-## 三大独立安全模块（对应 3 人分工）
-- `modules/guardrail.py`：**模块一（输入/输出安全护栏）** —— 提示词注入/越狱检测、手机号/身份证/API Key 自动脱敏。
-- `modules/tool_auth.py`：**模块二（工具调用鉴权与高危审批）** —— JWT + RBAC 权限隔离、工具参数防 SQLi/CMDi/SSRF/路径穿越校验、高危操作人工审批队列。
-- `modules/audit_watermark.py`：**模块三（隐形水印溯源与防篡改审计）** —— 输出文本零宽字符隐形水印嵌入与提取溯源、SHA-256 链式哈希审计日志。
+## 技术栈
 
-## 本地启动
+- **后端**：Python 3.12 + FastAPI + Uvicorn + SQLite (WAL) + PyJWT + Pydantic
+- **前端**：React 19 + TypeScript + Vite 8 + Ant Design 6 + React Router 7
+- **鉴权与代理**：后台控制面 `/api/v1/admin/*` 使用 Bearer JWT 鉴权；数据面 `/gw/{app_key}/v1/chat/completions` 提供 OpenAI 兼容代理骨架。
+
+## 目录结构与 3 人模块分工
+
+```text
+AI-SecGateway/
+├── app.py                      # FastAPI 统一入口（登录鉴权、后台 CRUD API、数据面代理骨架）
+├── database.py                 # SQLite 建表与首次启动自动种子数据初始化
+├── crud.py                     # 数据库持久化 CRUD 封装
+├── modules/                    # 三大安全检测模块占位 Stub（3 人并行开发入口）
+│   ├── prompt_scanner.py       # 模块一：scan_prompt(text, app_config) —— Prompt 注入扫描占位
+│   ├── sql_tool_scanner.py     # 模块二：scan_tool_call(tool_name, arguments, caller_role) —— SQL/工具参数扫描占位
+│   └── dlp_scanner.py          # 模块三：scan_dlp(text, direction) —— 敏感数据识别与脱敏占位
+└── frontend/                   # 管理控制台前端（/login、接入应用、三大防护专页、系统设置）
+```
+
+## 快速启动
+
+### 1. 启动后端（端口 `8090`）
+
+首次启动会自动创建 `gateway.db` 并初始化默认账号、演示应用与示例规则：
+
 ```bash
+pip install -r requirements.txt
 uvicorn app:app --host 127.0.0.1 --port 8090 --reload
 ```
-启动后访问 `http://127.0.0.1:8090/docs` 即可调试全部接口。
+
+接口文档地址：`http://127.0.0.1:8090/docs`
+
+### 2. 启动前端（端口 `5173`）
+
+Vite 已配置 `/api` 与 `/gw` 开发代理自动转发至 `http://127.0.0.1:8090`：
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+浏览器访问：`http://127.0.0.1:5173`
+
+## 默认登录账号
+
+| 角色 | 账号 | 密码 |
+| :--- | :--- | :--- |
+| 管理员 (`admin`) | `sec_admin` | `admin123` |
+| 研发 (`employee`) | `emp_chenhao` | `emp123` |
+| 访客 (`guest`) | `guest_auditor` | `guest123` |

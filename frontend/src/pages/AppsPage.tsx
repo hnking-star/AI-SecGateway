@@ -2,11 +2,11 @@ import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Alert,
+  App as AntdApp,
   Button,
   Col,
   Form,
   Input,
-  message,
   Modal,
   Popconfirm,
   Radio,
@@ -34,12 +34,14 @@ import { Application, PlatformType } from '../types';
 import { IntegrationStatusBadge, PlatformBadge } from '../components/PlatformBadge';
 
 export const AppsPage: React.FC = () => {
+  const { message } = AntdApp.useApp();
   const navigate = useNavigate();
   const { db, createApp, updateApp, toggleApp, deleteApp } = useAppStore();
   const [viewMode, setViewMode] = useState<'card' | 'table'>('card');
   const [search, setSearch] = useState('');
   const [platformFilter, setPlatformFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [saving, setSaving] = useState(false);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingApp, setEditingApp] = useState<Application | null>(null);
@@ -94,30 +96,58 @@ export const AppsPage: React.FC = () => {
 
   const handleSaveApp = async () => {
     const values = await form.validateFields();
-    if (editingApp) {
-      updateApp(editingApp.id, {
-        name: values.name,
-        platform_type: values.platform_type,
-        upstream_mode: values.upstream_mode,
-        upstream_base_url: values.upstream_base_url,
-        upstream_model: values.upstream_model,
-      });
-      message.success(`已保存应用「${values.name}」`);
-      setModalOpen(false);
-    } else {
-      const created = createApp({
-        ...values,
-        description: '',
-        owner: '',
-      });
-      setModalOpen(false);
-      setCredentialModal({
-        open: true,
-        appName: created.app.name,
-        appId: created.app.id,
-        gatewayBaseUrl: created.gatewayBaseUrl,
-        rawGatewayKey: created.rawGatewayKey,
-      });
+    setSaving(true);
+    try {
+      if (editingApp) {
+        await updateApp(editingApp.id, {
+          name: values.name,
+          platform_type: values.platform_type,
+          upstream_mode: values.upstream_mode,
+          upstream_base_url: values.upstream_base_url,
+          upstream_model: values.upstream_model,
+        });
+        message.success(`已保存应用「${values.name}」`);
+        setModalOpen(false);
+      } else {
+        const created = await createApp({
+          name: values.name,
+          platform_type: values.platform_type,
+          upstream_mode: values.upstream_mode,
+          upstream_base_url: values.upstream_base_url || 'https://api.deepseek.com/v1',
+          upstream_api_key: values.upstream_api_key || '',
+          upstream_model: values.upstream_model || 'deepseek-chat',
+        });
+        setModalOpen(false);
+        setCredentialModal({
+          open: true,
+          appName: created.app.name,
+          appId: created.app.id,
+          gatewayBaseUrl: created.gatewayBaseUrl,
+          rawGatewayKey: created.rawGatewayKey,
+        });
+      }
+    } catch (err) {
+      message.error((err as Error).message || '保存失败');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggle = async (app: Application) => {
+    try {
+      await toggleApp(app.id);
+      message.info(`已${app.enabled ? '停用' : '启用'}「${app.name}」`);
+    } catch (err) {
+      message.error((err as Error).message || '操作失败');
+    }
+  };
+
+  const handleDelete = async (app: Application) => {
+    try {
+      await deleteApp(app.id);
+      message.success(`已删除「${app.name}」`);
+    } catch (err) {
+      message.error((err as Error).message || '删除失败');
     }
   };
 
@@ -128,7 +158,6 @@ export const AppsPage: React.FC = () => {
 
   return (
     <div>
-      {/* Single Clean Toolbar Row */}
       <div
         style={{
           display: 'flex',
@@ -188,7 +217,6 @@ export const AppsPage: React.FC = () => {
         </Space>
       </div>
 
-      {/* Card View */}
       {viewMode === 'card' ? (
         <Row gutter={[18, 18]}>
           {filteredApps.map((app) => {
@@ -204,7 +232,6 @@ export const AppsPage: React.FC = () => {
                   }}
                   onClick={() => navigate(`/apps/${app.id}`)}
                 >
-                  {/* Top Row: Name + Platform + Status + Switch */}
                   <div
                     style={{
                       display: 'flex',
@@ -222,17 +249,10 @@ export const AppsPage: React.FC = () => {
                       <IntegrationStatusBadge status={app.integration_status} />
                     </Space>
                     <div onClick={(e) => e.stopPropagation()} style={{ flexShrink: 0 }}>
-                      <Switch
-                        checked={app.enabled}
-                        onChange={() => {
-                          toggleApp(app.id);
-                          message.info(`已${app.enabled ? '停用' : '启用'}「${app.name}」`);
-                        }}
-                      />
+                      <Switch checked={app.enabled} onChange={() => handleToggle(app)} />
                     </div>
                   </div>
 
-                  {/* Gateway Base URL */}
                   <div
                     onClick={(e) => e.stopPropagation()}
                     style={{
@@ -269,7 +289,6 @@ export const AppsPage: React.FC = () => {
                     </Tooltip>
                   </div>
 
-                  {/* Metrics & Actions */}
                   <div
                     style={{
                       display: 'flex',
@@ -315,10 +334,7 @@ export const AppsPage: React.FC = () => {
                       />
                       <Popconfirm
                         title={`确定删除应用「${app.name}」？`}
-                        onConfirm={() => {
-                          deleteApp(app.id);
-                          message.success(`已删除「${app.name}」`);
-                        }}
+                        onConfirm={() => handleDelete(app)}
                       >
                         <Button size="small" danger icon={<DeleteOutlined />} />
                       </Popconfirm>
@@ -339,10 +355,7 @@ export const AppsPage: React.FC = () => {
               {
                 title: '应用名称',
                 render: (_, app) => (
-                  <a
-                    style={{ fontWeight: 600 }}
-                    onClick={() => navigate(`/apps/${app.id}`)}
-                  >
+                  <a style={{ fontWeight: 600 }} onClick={() => navigate(`/apps/${app.id}`)}>
                     {app.name}
                   </a>
                 ),
@@ -371,7 +384,7 @@ export const AppsPage: React.FC = () => {
               {
                 title: '启用',
                 render: (_, app) => (
-                  <Switch size="small" checked={app.enabled} onChange={() => toggleApp(app.id)} />
+                  <Switch size="small" checked={app.enabled} onChange={() => handleToggle(app)} />
                 ),
               },
               {
@@ -382,7 +395,7 @@ export const AppsPage: React.FC = () => {
                     <a onClick={(e) => openEditModal(app, e)}>编辑</a>
                     <Popconfirm
                       title={`确定删除「${app.name}」？`}
-                      onConfirm={() => deleteApp(app.id)}
+                      onConfirm={() => handleDelete(app)}
                     >
                       <a style={{ color: '#ef4444' }}>删除</a>
                     </Popconfirm>
@@ -394,12 +407,12 @@ export const AppsPage: React.FC = () => {
         </div>
       )}
 
-      {/* Create / Edit App Modal */}
       <Modal
         open={modalOpen}
-        title={editingApp ? `编辑应用` : '新建应用'}
+        title={editingApp ? '编辑应用' : '新建应用'}
         onCancel={() => setModalOpen(false)}
         onOk={handleSaveApp}
+        confirmLoading={saving}
         okText={editingApp ? '保存' : '创建并生成密钥'}
         width={520}
       >
@@ -455,7 +468,6 @@ export const AppsPage: React.FC = () => {
         </Form>
       </Modal>
 
-      {/* One-time Credential Modal */}
       <Modal
         open={credentialModal.open}
         title={
@@ -489,37 +501,29 @@ export const AppsPage: React.FC = () => {
         <Alert
           type="warning"
           showIcon
-          message="网关密钥仅展示一次，请立即复制保存。"
+          title="网关密钥仅展示一次，请立即复制保存。"
           style={{ marginBottom: 14 }}
         />
-        <Space direction="vertical" size={12} style={{ width: '100%' }}>
+        <Space orientation="vertical" size={12} style={{ width: '100%' }}>
           <div>
             <div style={{ fontSize: 12.5, color: '#475569', marginBottom: 4 }}>网关 Base URL</div>
-            <Input
-              readOnly
-              className="mono"
-              value={credentialModal.gatewayBaseUrl}
-              addonAfter={
-                <CopyOutlined
-                  style={{ cursor: 'pointer' }}
-                  onClick={() => copyText(credentialModal.gatewayBaseUrl, 'Base URL')}
-                />
-              }
-            />
+            <Space.Compact style={{ width: '100%' }}>
+              <Input readOnly className="mono" value={credentialModal.gatewayBaseUrl} />
+              <Button
+                icon={<CopyOutlined />}
+                onClick={() => copyText(credentialModal.gatewayBaseUrl, 'Base URL')}
+              />
+            </Space.Compact>
           </div>
           <div>
             <div style={{ fontSize: 12.5, color: '#475569', marginBottom: 4 }}>网关密钥 (API Key)</div>
-            <Input
-              readOnly
-              className="mono"
-              value={credentialModal.rawGatewayKey}
-              addonAfter={
-                <CopyOutlined
-                  style={{ cursor: 'pointer' }}
-                  onClick={() => copyText(credentialModal.rawGatewayKey, '网关密钥')}
-                />
-              }
-            />
+            <Space.Compact style={{ width: '100%' }}>
+              <Input readOnly className="mono" value={credentialModal.rawGatewayKey} />
+              <Button
+                icon={<CopyOutlined />}
+                onClick={() => copyText(credentialModal.rawGatewayKey, '网关密钥')}
+              />
+            </Space.Compact>
           </div>
         </Space>
       </Modal>

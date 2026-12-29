@@ -1,12 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
+  Alert,
+  App as AntdApp,
   Button,
   Col,
   Drawer,
   Form,
   Input,
-  message,
   Modal,
   Popconfirm,
   Row,
@@ -21,12 +22,11 @@ import {
   DeleteOutlined,
   EditOutlined,
   ExperimentOutlined,
-  LockOutlined,
+  PlayCircleOutlined,
   PlusOutlined,
-  UnlockOutlined,
 } from '@ant-design/icons';
 import { useAppStore } from '../store/AppContext';
-import { DlpDetectionLog, DlpRule } from '../types';
+import { DlpDetectionLog, DlpRule, DlpTestResult } from '../types';
 
 const ENTITY_LABELS: Record<string, string> = {
   phone: '手机号',
@@ -38,10 +38,11 @@ const ENTITY_LABELS: Record<string, string> = {
   custom: '自定义',
 };
 
-const ACTION_LABELS: Record<DlpRule['action'], { label: string; color: string }> = {
+const ACTION_LABELS: Record<string, { label: string; color: string }> = {
   mask: { label: '掩码脱敏', color: 'cyan' },
   aes_tokenize: { label: 'AES加密替换', color: 'purple' },
   block: { label: '直接阻断', color: 'error' },
+  allow: { label: '默认放行', color: 'success' },
 };
 
 const DIR_LABELS: Record<DlpRule['direction'], string> = {
@@ -51,6 +52,7 @@ const DIR_LABELS: Record<DlpRule['direction'], string> = {
 };
 
 export const DlpGuardPage: React.FC = () => {
+  const { message } = AntdApp.useApp();
   const [searchParams, setSearchParams] = useSearchParams();
   const {
     db,
@@ -58,29 +60,22 @@ export const DlpGuardPage: React.FC = () => {
     updateDlpRule,
     toggleDlpRule,
     deleteDlpRule,
-    runDlpMask,
-    runDlpDecrypt,
+    runDlpTest,
   } = useAppStore();
 
   const [activeTab, setActiveTab] = useState<string>(searchParams.get('tab') || 'rules');
   const [logStatusFilter, setLogStatusFilter] = useState<string>('all');
 
-  // Lightweight Quick Test Drawer
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sampleText, setSampleText] = useState(
     '客户张三，手机号 13812345678，身份证号 310105199508174321，邮箱 zhangsan@corp.cn。'
   );
-  const [maskedPreview, setMaskedPreview] = useState(
-    '客户张三，手机号 {{ENC_PHONE_8F2A1C}}，身份证号 {{ENC_IDCARD_3D9E7B}}，邮箱 zha****.cn。'
-  );
-  const [restoredText, setRestoredText] = useState('');
-  const [hits, setHits] = useState<{ entityType: string; original: string; replacement: string }[]>(
-    []
-  );
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<DlpTestResult | null>(null);
 
-  // Rule Modal
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<DlpRule | null>(null);
+  const [saving, setSaving] = useState(false);
   const [form] = Form.useForm();
 
   const filteredLogs = useMemo(
@@ -106,33 +101,42 @@ export const DlpGuardPage: React.FC = () => {
 
   const handleSave = async () => {
     const v = await form.validateFields();
-    if (editing) {
-      updateDlpRule(editing.id, v);
-      message.success('已更新脱敏规则');
-    } else {
-      createDlpRule(v);
-      message.success('已新增脱敏规则');
+    setSaving(true);
+    try {
+      if (editing) {
+        await updateDlpRule(editing.id, v);
+        message.success('已更新脱敏规则');
+      } else {
+        await createDlpRule({ mask_template: '', ...v });
+        message.success('已新增脱敏规则');
+      }
+      setModalOpen(false);
+    } catch (err) {
+      message.error((err as Error).message || '保存失败');
+    } finally {
+      setSaving(false);
     }
-    setModalOpen(false);
   };
 
-  const handleRunTest = () => {
-    const res = runDlpMask(sampleText);
-    setMaskedPreview(res.processed);
-    setHits(res.hits);
-    setRestoredText('');
-    message.success(`检测完成，命中 ${res.hits.length} 处敏感信息`);
-  };
-
-  const handleDecrypt = () => {
-    const res = runDlpDecrypt(maskedPreview);
-    setRestoredText(res.restored);
-    message.success(`已还原 ${res.restoredCount} 处 AES 加密字段`);
+  const handleRunTest = async () => {
+    if (!sampleText.trim()) {
+      message.warning('请输入测试文本');
+      return;
+    }
+    setTesting(true);
+    try {
+      const res = await runDlpTest(sampleText, 'both');
+      setTestResult(res);
+      message.success('已调用后端占位扫描器并记录日志');
+    } catch (err) {
+      message.error((err as Error).message || '测试请求失败');
+    } finally {
+      setTesting(false);
+    }
   };
 
   return (
     <div>
-      {/* Clean Page Action Bar */}
       <div
         style={{
           display: 'flex',
@@ -156,7 +160,6 @@ export const DlpGuardPage: React.FC = () => {
         </Space>
       </div>
 
-      {/* Main 2-Tab Card */}
       <div className="asg-card" style={{ padding: '6px 22px 20px' }}>
         <Tabs
           activeKey={activeTab}
@@ -204,11 +207,10 @@ export const DlpGuardPage: React.FC = () => {
                       title: '处理方式',
                       dataIndex: 'action',
                       width: 128,
-                      render: (a: DlpRule['action']) => (
-                        <Tag color={ACTION_LABELS[a].color} style={{ margin: 0 }}>
-                          {ACTION_LABELS[a].label}
-                        </Tag>
-                      ),
+                      render: (a: DlpRule['action']) => {
+                        const cfg = ACTION_LABELS[a] || { label: a, color: 'default' };
+                        return <Tag color={cfg.color} style={{ margin: 0 }}>{cfg.label}</Tag>;
+                      },
                     },
                     {
                       title: '检测方向',
@@ -223,7 +225,13 @@ export const DlpGuardPage: React.FC = () => {
                         <Switch
                           size="small"
                           checked={r.enabled}
-                          onChange={() => toggleDlpRule(r.id)}
+                          onChange={async () => {
+                            try {
+                              await toggleDlpRule(r.id);
+                            } catch (err) {
+                              message.error((err as Error).message);
+                            }
+                          }}
                         />
                       ),
                     },
@@ -235,9 +243,13 @@ export const DlpGuardPage: React.FC = () => {
                           <Button size="small" type="text" icon={<EditOutlined />} onClick={() => openModal(r)} />
                           <Popconfirm
                             title={`确认删除规则「${r.name}」？`}
-                            onConfirm={() => {
-                              deleteDlpRule(r.id);
-                              message.success('已删除脱敏规则');
+                            onConfirm={async () => {
+                              try {
+                                await deleteDlpRule(r.id);
+                                message.success('已删除脱敏规则');
+                              } catch (err) {
+                                message.error((err as Error).message);
+                              }
                             }}
                           >
                             <Button size="small" type="text" danger icon={<DeleteOutlined />} />
@@ -261,6 +273,7 @@ export const DlpGuardPage: React.FC = () => {
                       style={{ width: 135 }}
                       options={[
                         { value: 'all', label: '全部状态' },
+                        { value: 'allowed', label: '放行' },
                         { value: 'encrypted', label: '加密替换' },
                         { value: 'masked', label: '已脱敏' },
                         { value: 'blocked', label: '已阻断' },
@@ -298,14 +311,13 @@ export const DlpGuardPage: React.FC = () => {
                         title: '处理方式',
                         dataIndex: 'action',
                         width: 125,
-                        render: (a: DlpDetectionLog['action']) => (
-                          <Tag color={ACTION_LABELS[a].color} style={{ margin: 0 }}>
-                            {ACTION_LABELS[a].label}
-                          </Tag>
-                        ),
+                        render: (a: DlpDetectionLog['action']) => {
+                          const cfg = ACTION_LABELS[a] || { label: a, color: 'default' };
+                          return <Tag color={cfg.color} style={{ margin: 0 }}>{cfg.label}</Tag>;
+                        },
                       },
                       {
-                        title: '脱敏后文本摘要',
+                        title: '处理后文本摘要',
                         dataIndex: 'masked_preview',
                         ellipsis: true,
                         render: (v: string) => <span className="mono" style={{ fontSize: 12 }}>{v}</span>,
@@ -319,8 +331,10 @@ export const DlpGuardPage: React.FC = () => {
                             masked: { color: 'cyan', text: '已脱敏' },
                             encrypted: { color: 'purple', text: '加密替换' },
                             blocked: { color: 'error', text: '已阻断' },
+                            allowed: { color: 'success', text: '放行' },
                           };
-                          return <Tag color={map[s].color} style={{ margin: 0 }}>{map[s].text}</Tag>;
+                          const item = map[s] || { color: 'default', text: s };
+                          return <Tag color={item.color} style={{ margin: 0 }}>{item.text}</Tag>;
                         },
                       },
                     ]}
@@ -332,13 +346,20 @@ export const DlpGuardPage: React.FC = () => {
         />
       </div>
 
-      {/* Lightweight Quick Test Drawer */}
       <Drawer
         open={drawerOpen}
         title="敏感数据脱敏快速测试"
         onClose={() => setDrawerOpen(false)}
-        width={480}
+        size={480}
       >
+        <Alert
+          type="info"
+          showIcon
+          title="扫描逻辑待接入 · 默认放行"
+          description="当前调用后端 modules/dlp_scanner.py 占位函数原样返回文本并放行，同时持久化写入一条检测日志。"
+          style={{ marginBottom: 14 }}
+        />
+
         <div style={{ fontSize: 12.5, color: '#64748b', marginBottom: 6 }}>测试文本</div>
         <Input.TextArea
           rows={4}
@@ -347,66 +368,59 @@ export const DlpGuardPage: React.FC = () => {
           style={{ marginBottom: 12 }}
         />
 
-        <Space style={{ width: '100%', marginBottom: 18 }}>
-          <Button type="primary" icon={<LockOutlined />} onClick={handleRunTest}>
-            预览脱敏结果
-          </Button>
-          <Button icon={<UnlockOutlined />} onClick={handleDecrypt}>
-            AES 还原验证
-          </Button>
-        </Space>
-
-        <div style={{ fontSize: 12.5, color: '#64748b', marginBottom: 6 }}>脱敏处理结果</div>
-        <div
-          className="mono"
-          style={{
-            padding: 14,
-            borderRadius: 9,
-            background: '#f8fafc',
-            border: '1px solid #e2e8f0',
-            fontSize: 12.5,
-            lineHeight: 1.65,
-            color: '#0f172a',
-            marginBottom: 14,
-          }}
+        <Button
+          type="primary"
+          block
+          icon={<PlayCircleOutlined />}
+          loading={testing}
+          onClick={handleRunTest}
+          style={{ height: 38, fontWeight: 600, marginBottom: 18 }}
         >
-          {maskedPreview}
-        </div>
+          开始检测
+        </Button>
 
-        {restoredText && (
-          <div style={{ marginBottom: 14 }}>
-            <div style={{ fontSize: 12.5, color: '#047857', marginBottom: 6 }}>还原明文</div>
+        {testResult && (
+          <div
+            style={{
+              padding: 16,
+              borderRadius: 10,
+              border: '1px solid #e2e8f0',
+              background: '#f8fafc',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <span style={{ fontWeight: 700, fontSize: 14 }}>返回结果</span>
+              <Tag color="success" style={{ margin: 0, fontWeight: 700 }}>
+                放行
+              </Tag>
+            </div>
+            <div style={{ fontSize: 12.5, color: '#475569', marginBottom: 10 }}>
+              {testResult.reason}
+            </div>
             <div
+              className="mono"
               style={{
                 padding: 12,
-                borderRadius: 9,
-                background: '#ecfdf5',
-                border: '1px solid #a7f3d0',
+                borderRadius: 8,
+                background: '#ffffff',
+                border: '1px solid #e2e8f0',
                 fontSize: 12.5,
+                lineHeight: 1.65,
+                color: '#0f172a',
               }}
             >
-              {restoredText}
+              {testResult.processed_text}
             </div>
           </div>
         )}
-
-        {hits.length > 0 && (
-          <Space wrap size={6}>
-            {hits.map((h, i) => (
-              <Tag key={i} color="purple" style={{ margin: 0 }}>
-                {ENTITY_LABELS[h.entityType] || h.entityType}: {h.original} → {h.replacement}
-              </Tag>
-            ))}
-          </Space>
-        )}
       </Drawer>
 
-      {/* DLP Rule Modal */}
       <Modal
         open={modalOpen}
         title={editing ? '编辑脱敏规则' : '新增脱敏规则'}
         onCancel={() => setModalOpen(false)}
         onOk={handleSave}
+        confirmLoading={saving}
         width={520}
       >
         <Form form={form} layout="vertical" style={{ marginTop: 12 }}>
