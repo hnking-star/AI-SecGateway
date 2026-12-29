@@ -30,6 +30,7 @@ import {
   UnorderedListOutlined,
 } from '@ant-design/icons';
 import { useAppStore } from '../store/AppContext';
+import { getGatewayBaseUrl } from '../api/client';
 import { Application, PlatformType } from '../types';
 import { IntegrationStatusBadge, PlatformBadge } from '../components/PlatformBadge';
 
@@ -122,7 +123,7 @@ export const AppsPage: React.FC = () => {
           open: true,
           appName: created.app.name,
           appId: created.app.id,
-          gatewayBaseUrl: created.gatewayBaseUrl,
+          gatewayBaseUrl: getGatewayBaseUrl(created.app.app_key),
           rawGatewayKey: created.rawGatewayKey,
         });
       }
@@ -220,7 +221,7 @@ export const AppsPage: React.FC = () => {
       {viewMode === 'card' ? (
         <Row gutter={[18, 18]}>
           {filteredApps.map((app) => {
-            const gwUrl = `http://127.0.0.1:8090/gw/${app.app_key}/v1`;
+            const gwUrl = getGatewayBaseUrl(app.app_key);
             return (
               <Col xs={24} lg={12} key={app.id}>
                 <div

@@ -28,6 +28,7 @@ import {
   SafetyCertificateOutlined,
 } from '@ant-design/icons';
 import { useAppStore } from '../store/AppContext';
+import { getGatewayBaseUrl } from '../api/client';
 import { IntegrationStatusBadge, PlatformBadge } from '../components/PlatformBadge';
 
 export const AppDetailPage: React.FC = () => {
@@ -136,7 +137,7 @@ export const AppDetailPage: React.FC = () => {
     );
   }
 
-  const gatewayBaseUrl = `http://127.0.0.1:8090/gw/${app.app_key}/v1`;
+  const gatewayBaseUrl = getGatewayBaseUrl(app.app_key);
   const displayKey = rotatedKey || app.gw_api_key_masked;
 
   const copyText = (text: string, label: string) => {

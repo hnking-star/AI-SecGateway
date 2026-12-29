@@ -17,6 +17,12 @@ export function clearAuthToken(): void {
   localStorage.removeItem(TOKEN_KEY);
 }
 
+export function getGatewayBaseUrl(appKey: string): string {
+  const host = typeof window !== 'undefined' ? window.location.hostname : '127.0.0.1';
+  const proto = typeof window !== 'undefined' ? window.location.protocol : 'http:';
+  return `${proto}//${host}:8090/gw/${appKey}/v1`;
+}
+
 export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -44,19 +50,39 @@ export async function adminFetch<T>(path: string, options: ApiRequestOptions = {
     headers,
   });
 
+  // Read body stream exactly once to avoid iOS WebKit "Body is disturbed or locked"
+  const rawText = await resp.text();
+  let parsed: unknown = null;
+  if (rawText) {
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      parsed = null;
+    }
+  }
+
   if (!resp.ok) {
     let detail = `请求失败 (HTTP ${resp.status})`;
-    try {
-      const data = await resp.json();
-      if (typeof data?.detail === 'string') {
-        detail = data.detail;
-      }
-    } catch {
-      const text = await resp.text();
-      if (text) detail = text;
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      'detail' in parsed &&
+      typeof (parsed as { detail?: unknown }).detail === 'string'
+    ) {
+      detail = (parsed as { detail: string }).detail;
+    } else if (rawText.trim()) {
+      detail = rawText.trim().slice(0, 200);
+    } else if (resp.status >= 500) {
+      detail = `后端服务暂不可用 (HTTP ${resp.status})，请检查网关后端是否已启动`;
     }
     throw new ApiError(resp.status, detail);
   }
 
-  return (await resp.json()) as T;
+  if (parsed !== null) {
+    return parsed as T;
+  }
+  if (!rawText.trim()) {
+    return {} as T;
+  }
+  throw new ApiError(resp.status, '后端返回了非法的 JSON 响应');
 }
