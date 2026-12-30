@@ -107,26 +107,34 @@ def list_logs(
     module: str = "",
     app_key: str = "",
     status: str = "",
+    owner_id: Optional[str] = None,
     page: int = 1,
     page_size: int = 50,
 ) -> Tuple[List[Dict[str, Any]], int]:
-    where = "WHERE 1=1"
-    params: List[Any] = []
+    if owner_id is not None:
+        from_clause = "FROM detection_logs d INNER JOIN applications a ON d.app_key = a.app_key"
+        where = "WHERE a.owner_id = ?"
+        params: List[Any] = [owner_id]
+    else:
+        from_clause = "FROM detection_logs d"
+        where = "WHERE 1=1"
+        params = []
+
     if module and module != "all":
-        where += " AND module = ?"
+        where += " AND d.module = ?"
         params.append(module)
     if app_key and app_key != "all":
-        where += " AND app_key = ?"
+        where += " AND d.app_key = ?"
         params.append(app_key)
     if status and status != "all":
-        where += " AND status = ?"
+        where += " AND d.status = ?"
         params.append(status)
 
     offset = max(0, (page - 1) * page_size)
     with get_conn() as conn:
-        total = conn.execute(f"SELECT COUNT(*) FROM detection_logs {where}", params).fetchone()[0]
+        total = conn.execute(f"SELECT COUNT(*) {from_clause} {where}", params).fetchone()[0]
         rows = conn.execute(
-            f"SELECT * FROM detection_logs {where} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+            f"SELECT d.* {from_clause} {where} ORDER BY d.created_at DESC, d.rowid DESC LIMIT ? OFFSET ?",
             [*params, page_size, offset],
         ).fetchall()
     return [_row_to_log(r) for r in rows], int(total)

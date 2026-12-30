@@ -16,6 +16,7 @@ import {
   Space,
   Switch,
   Table,
+  Tag,
   Tooltip,
 } from 'antd';
 import {
@@ -28,6 +29,7 @@ import {
   SearchOutlined,
   SettingOutlined,
   UnorderedListOutlined,
+  UserOutlined,
 } from '@ant-design/icons';
 import { useAppStore } from '../store/AppContext';
 import { getGatewayBaseUrl } from '../api/client';
@@ -37,7 +39,8 @@ import { IntegrationStatusBadge, PlatformBadge } from '../components/PlatformBad
 export const AppsPage: React.FC = () => {
   const { message } = AntdApp.useApp();
   const navigate = useNavigate();
-  const { db, createApp, updateApp, toggleApp, deleteApp } = useAppStore();
+  const { db, session, createApp, updateApp, toggleApp, deleteApp } = useAppStore();
+  const isAdmin = session.role === 'admin';
   const [viewMode, setViewMode] = useState<'card' | 'table'>('card');
   const [search, setSearch] = useState('');
   const [platformFilter, setPlatformFilter] = useState<string>('all');
@@ -248,6 +251,11 @@ export const AppsPage: React.FC = () => {
                       </span>
                       <PlatformBadge type={app.platform_type} />
                       <IntegrationStatusBadge status={app.integration_status} />
+                      {isAdmin && (
+                        <Tag icon={<UserOutlined />} color="geekblue" style={{ margin: 0 }}>
+                          {app.owner || app.owner_username || '平台'}
+                        </Tag>
+                      )}
                     </Space>
                     <div onClick={(e) => e.stopPropagation()} style={{ flexShrink: 0 }}>
                       <Switch checked={app.enabled} onChange={() => handleToggle(app)} />
@@ -366,6 +374,19 @@ export const AppsPage: React.FC = () => {
                 dataIndex: 'platform_type',
                 render: (t: PlatformType) => <PlatformBadge type={t} />,
               },
+              ...(isAdmin
+                ? [
+                    {
+                      title: '所属客户',
+                      key: 'owner',
+                      render: (_: unknown, app: Application) => (
+                        <Tag icon={<UserOutlined />} color="geekblue" style={{ margin: 0 }}>
+                          {app.owner || app.owner_username || '平台'}
+                        </Tag>
+                      ),
+                    },
+                  ]
+                : []),
               {
                 title: '接入状态',
                 dataIndex: 'integration_status',

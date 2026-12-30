@@ -4,7 +4,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, Depends, Query, Response, status
 
-from core.security import get_current_user, require_operator
+from core.security import get_current_user, require_admin
 from schemas.common import PaginatedResponse, StatusUpdateRequest
 from schemas.rule import (
     ModuleConfigResponse,
@@ -25,9 +25,10 @@ def list_rules(
     enabled: Optional[bool] = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
-    _: Dict[str, Any] = Depends(get_current_user),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ) -> Dict[str, Any]:
     return rule_service.list_rules(
+        current_user=current_user,
         module=module,
         keyword=keyword,
         enabled=enabled,
@@ -39,43 +40,43 @@ def list_rules(
 @router.post("/rules", response_model=RuleResponse, status_code=status.HTTP_201_CREATED)
 def create_rule(
     req: RuleCreateRequest,
-    _: Dict[str, Any] = Depends(require_operator),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ) -> Dict[str, Any]:
-    return rule_service.create_rule(req.model_dump())
+    return rule_service.create_rule(req.model_dump(), current_user=current_user)
 
 
 @router.get("/rules/{rule_id}", response_model=RuleResponse)
 def get_rule(
     rule_id: str,
-    _: Dict[str, Any] = Depends(get_current_user),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ) -> Dict[str, Any]:
-    return rule_service.get_rule(rule_id)
+    return rule_service.get_rule(rule_id, current_user=current_user)
 
 
 @router.put("/rules/{rule_id}", response_model=RuleResponse)
 def update_rule(
     rule_id: str,
     req: RuleUpdateRequest,
-    _: Dict[str, Any] = Depends(require_operator),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ) -> Dict[str, Any]:
-    return rule_service.update_rule(rule_id, req.model_dump(exclude_unset=True))
+    return rule_service.update_rule(rule_id, req.model_dump(exclude_unset=True), current_user=current_user)
 
 
 @router.patch("/rules/{rule_id}/status", response_model=RuleResponse)
 def update_rule_status(
     rule_id: str,
     req: StatusUpdateRequest = Body(default_factory=StatusUpdateRequest),
-    _: Dict[str, Any] = Depends(require_operator),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ) -> Dict[str, Any]:
-    return rule_service.update_rule_status(rule_id, req.enabled)
+    return rule_service.update_rule_status(rule_id, req.enabled, current_user=current_user)
 
 
 @router.delete("/rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_rule(
     rule_id: str,
-    _: Dict[str, Any] = Depends(require_operator),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ) -> Response:
-    rule_service.delete_rule(rule_id)
+    rule_service.delete_rule(rule_id, current_user=current_user)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -91,6 +92,6 @@ def get_module_config(
 def update_module_config(
     module: str,
     req: ModuleConfigUpdateRequest,
-    _: Dict[str, Any] = Depends(require_operator),
+    _: Dict[str, Any] = Depends(require_admin),
 ) -> Dict[str, Any]:
     return rule_service.update_module_config(module, req.model_dump(exclude_unset=True))

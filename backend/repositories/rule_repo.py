@@ -13,11 +13,21 @@ MODULE_PREFIX = {
 }
 
 
+_RULE_SELECT = (
+    "SELECT r.*, COALESCE(u.username, '') AS owner_username, COALESCE(u.display_name, '') AS owner "
+    "FROM security_rules r LEFT JOIN users u ON r.owner_id = u.id"
+)
+
+
 def _row_to_rule(row: sqlite3.Row) -> Dict[str, Any]:
     config = json.loads(row["config_json"] or "{}")
+    keys = row.keys()
     data: Dict[str, Any] = {
         "id": row["id"],
         "module": row["module"],
+        "owner_id": row["owner_id"] or "",
+        "owner_username": row["owner_username"] if "owner_username" in keys else "",
+        "owner": row["owner"] if "owner" in keys else "",
         "name": row["name"],
         "pattern": row["pattern"],
         "enabled": bool(row["enabled"]),
@@ -33,27 +43,31 @@ def list_rules(
     module: Optional[str] = None,
     keyword: str = "",
     enabled: Optional[bool] = None,
+    owner_id: Optional[str] = None,
     page: int = 1,
     page_size: int = 50,
 ) -> Tuple[List[Dict[str, Any]], int]:
     where = "WHERE 1=1"
     params: List[Any] = []
+    if owner_id is not None:
+        where += " AND r.owner_id = ?"
+        params.append(owner_id)
     if module and module != "all":
-        where += " AND module = ?"
+        where += " AND r.module = ?"
         params.append(module)
     if keyword:
-        where += " AND (LOWER(name) LIKE ? OR LOWER(pattern) LIKE ? OR LOWER(description) LIKE ?)"
+        where += " AND (LOWER(r.name) LIKE ? OR LOWER(r.pattern) LIKE ? OR LOWER(r.description) LIKE ?)"
         q = f"%{keyword.lower()}%"
         params.extend([q, q, q])
     if enabled is not None:
-        where += " AND enabled = ?"
+        where += " AND r.enabled = ?"
         params.append(1 if enabled else 0)
 
     offset = max(0, (page - 1) * page_size)
     with get_conn() as conn:
-        total = conn.execute(f"SELECT COUNT(*) FROM security_rules {where}", params).fetchone()[0]
+        total = conn.execute(f"SELECT COUNT(*) FROM security_rules r {where}", params).fetchone()[0]
         rows = conn.execute(
-            f"SELECT * FROM security_rules {where} ORDER BY updated_at DESC, rowid DESC LIMIT ? OFFSET ?",
+            f"{_RULE_SELECT} {where} ORDER BY r.updated_at DESC, r.rowid DESC LIMIT ? OFFSET ?",
             [*params, page_size, offset],
         ).fetchall()
     return [_row_to_rule(r) for r in rows], int(total)
@@ -61,13 +75,14 @@ def list_rules(
 
 def get_by_id(rule_id: str) -> Optional[Dict[str, Any]]:
     with get_conn() as conn:
-        row = conn.execute("SELECT * FROM security_rules WHERE id = ?", (rule_id,)).fetchone()
+        row = conn.execute(f"{_RULE_SELECT} WHERE r.id = ?", (rule_id,)).fetchone()
         return _row_to_rule(row) if row else None
 
 
 def create_rule(
     *,
     module: str,
+    owner_id: str,
     name: str,
     pattern: str,
     enabled: bool,
@@ -79,12 +94,22 @@ def create_rule(
     with get_conn() as conn:
         conn.execute(
             """
-            INSERT INTO security_rules (id, module, name, pattern, enabled, hit_count, description, config_json, updated_at)
-            VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)
+            INSERT INTO security_rules (id, module, owner_id, name, pattern, enabled, hit_count, description, config_json, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
             """,
-            (rid, module, name, pattern, 1 if enabled else 0, description, json.dumps(config, ensure_ascii=False), ts),
+            (
+                rid,
+                module,
+                owner_id,
+                name,
+                pattern,
+                1 if enabled else 0,
+                description,
+                json.dumps(config, ensure_ascii=False),
+                ts,
+            ),
         )
-        row = conn.execute("SELECT * FROM security_rules WHERE id = ?", (rid,)).fetchone()
+        row = conn.execute(f"{_RULE_SELECT} WHERE r.id = ?", (rid,)).fetchone()
         return _row_to_rule(row)
 
 
@@ -120,7 +145,7 @@ def update_rule(
                 rule_id,
             ),
         )
-        updated = conn.execute("SELECT * FROM security_rules WHERE id = ?", (rule_id,)).fetchone()
+        updated = conn.execute(f"{_RULE_SELECT} WHERE r.id = ?", (rule_id,)).fetchone()
         return _row_to_rule(updated)
 
 
@@ -134,7 +159,7 @@ def set_enabled(rule_id: str, enabled: Optional[bool]) -> Optional[Dict[str, Any
             "UPDATE security_rules SET enabled = ?, updated_at = ? WHERE id = ?",
             (next_val, now_str(), rule_id),
         )
-        updated = conn.execute("SELECT * FROM security_rules WHERE id = ?", (rule_id,)).fetchone()
+        updated = conn.execute(f"{_RULE_SELECT} WHERE r.id = ?", (rule_id,)).fetchone()
         return _row_to_rule(updated)
 
 

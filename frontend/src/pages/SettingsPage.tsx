@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Navigate, useSearchParams } from 'react-router-dom';
 import {
   App as AntdApp,
   Button,
@@ -35,6 +35,7 @@ export const SettingsPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const {
     db,
+    session,
     createGuardChannel,
     updateGuardChannel,
     toggleGuardChannel,
@@ -59,6 +60,10 @@ export const SettingsPage: React.FC = () => {
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [savingUser, setSavingUser] = useState(false);
   const [userForm] = Form.useForm();
+
+  if (session.role !== 'admin') {
+    return <Navigate to="/apps" replace />;
+  }
 
   const openChannelModal = (ch?: GuardChannel) => {
     setEditingChannel(ch || null);
@@ -121,7 +126,7 @@ export const SettingsPage: React.FC = () => {
       userForm.setFieldsValue({ ...u, password: '' });
     } else {
       userForm.resetFields();
-      userForm.setFieldsValue({ role: 'employee', enabled: true });
+      userForm.setFieldsValue({ role: 'customer', enabled: true });
     }
     setUserModalOpen(true);
   };
@@ -145,7 +150,7 @@ export const SettingsPage: React.FC = () => {
           password: v.password || '123456',
           display_name: v.display_name,
           email: v.email,
-          department: v.department || '研发部',
+          department: v.department || '接入客户',
           role: v.role,
           enabled: v.enabled ?? true,
         });
@@ -503,8 +508,7 @@ export const SettingsPage: React.FC = () => {
                 <Select
                   options={[
                     { value: 'admin', label: '管理员 (admin)' },
-                    { value: 'employee', label: '研发 (employee)' },
-                    { value: 'guest', label: '访客 (guest)' },
+                    { value: 'customer', label: '客户 (customer)' },
                   ]}
                 />
               </Form.Item>

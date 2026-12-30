@@ -160,12 +160,12 @@ export const UpstreamStatusBadge: React.FC<{
 export const RoleBadge: React.FC<{ role: UserRole }> = ({ role }) => {
   const map: Record<UserRole, { color: string; label: string }> = {
     admin: { color: 'blue', label: '管理员' },
-    employee: { color: 'cyan', label: '研发' },
-    guest: { color: 'default', label: '访客' },
+    customer: { color: 'cyan', label: '客户' },
   };
+  const cfg = map[role] || { color: 'default', label: role };
   return (
-    <Tag color={map[role].color} style={{ margin: 0, fontWeight: 500, borderRadius: 6 }}>
-      {map[role].label}
+    <Tag color={cfg.color} style={{ margin: 0, fontWeight: 500, borderRadius: 6 }}>
+      {cfg.label}
     </Tag>
   );
 };

@@ -1,4 +1,4 @@
-export type UserRole = 'admin' | 'employee' | 'guest';
+export type UserRole = 'admin' | 'customer';
 
 export interface User {
   id: string;
@@ -64,6 +64,8 @@ export interface Application {
   app_key: string;
   platform_type: PlatformType;
   description: string;
+  owner_id: string;
+  owner_username: string;
   owner: string;
   gw_api_key_masked: string;
   upstream_mode: UpstreamMode;
@@ -84,6 +86,9 @@ export interface Application {
 
 export interface PromptRule {
   id: string;
+  owner_id?: string;
+  owner_username?: string;
+  owner?: string;
   name: string;
   scope: string;
   match_type: 'regex' | 'keyword';
@@ -166,6 +171,9 @@ export interface DlpDetectionLog {
 
 export interface ToolRegistryItem {
   id: string;
+  owner_id?: string;
+  owner_username?: string;
+  owner?: string;
   tool_name: string;
   display_name: string;
   category: 'database' | 'network' | 'filesystem' | 'crm' | 'system';
@@ -179,6 +187,9 @@ export interface ToolRegistryItem {
 
 export interface SqliToolRule {
   id: string;
+  owner_id?: string;
+  owner_username?: string;
+  owner?: string;
   name: string;
   attack_type: 'sqli' | 'cmdi' | 'ssrf' | 'path_traversal';
   engine: 'ast_policy' | 'regex' | 'host_blocklist';
@@ -202,6 +213,9 @@ export interface ToolTestResult {
 
 export interface DlpRule {
   id: string;
+  owner_id?: string;
+  owner_username?: string;
+  owner?: string;
   name: string;
   entity_type: 'phone' | 'id_card' | 'bank_card' | 'api_key' | 'email' | 'internal_ip' | 'custom';
   pattern: string;

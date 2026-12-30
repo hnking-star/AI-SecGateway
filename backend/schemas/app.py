@@ -51,6 +51,8 @@ class AppResponse(BaseModel):
     app_key: str
     platform_type: str
     description: str
+    owner_id: str = ""
+    owner_username: str = ""
     owner: str
     gw_api_key_masked: str
     upstream_mode: str

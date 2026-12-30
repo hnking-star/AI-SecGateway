@@ -18,6 +18,7 @@ import {
   Table,
   Tabs,
   Tag,
+  Tooltip,
 } from 'antd';
 import {
   DeleteOutlined,
@@ -25,6 +26,7 @@ import {
   ExperimentOutlined,
   PlayCircleOutlined,
   PlusOutlined,
+  UserOutlined,
 } from '@ant-design/icons';
 import { useAppStore } from '../store/AppContext';
 import { PromptRule, PromptTestResult } from '../types';
@@ -72,6 +74,7 @@ export const PromptGuardPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const {
     db,
+    session,
     updatePromptConfig,
     createPromptRule,
     updatePromptRule,
@@ -79,6 +82,7 @@ export const PromptGuardPage: React.FC = () => {
     deletePromptRule,
     runPromptTest,
   } = useAppStore();
+  const isAdmin = session.role === 'admin';
 
   const [activeTab, setActiveTab] = useState<string>(searchParams.get('tab') || 'rules');
   const [logStatusFilter, setLogStatusFilter] = useState<string>('all');
@@ -177,40 +181,54 @@ export const PromptGuardPage: React.FC = () => {
         </h1>
 
         <Space size={10}>
-          <div
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 8,
-              background: '#ffffff',
-              border: '1px solid #e2e8f0',
-              borderRadius: 8,
-              padding: '3px 10px',
-              height: 32,
-            }}
+          <Tooltip
+            title={
+              isAdmin
+                ? '平台全局默认拦截阈值'
+                : '全局默认阈值由管理员配置，可在应用详情页调整单应用拦截阈值'
+            }
           >
-            <span style={{ fontSize: 12.5, color: '#64748b' }}>拦截阈值</span>
-            <InputNumber
-              size="small"
-              variant="borderless"
-              min={0.4}
-              max={0.95}
-              step={0.05}
-              value={db.promptConfig.block_threshold}
-              onChange={async (val) => {
-                if (typeof val === 'number') {
-                  try {
-                    await updatePromptConfig({ block_threshold: val });
-                    message.success(`全局拦截阈值已设为 ${val.toFixed(2)}`);
-                  } catch (err) {
-                    message.error((err as Error).message);
-                  }
-                }
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 8,
+                background: '#ffffff',
+                border: '1px solid #e2e8f0',
+                borderRadius: 8,
+                padding: '3px 10px',
+                height: 32,
               }}
-              style={{ width: 58, fontWeight: 700 }}
-              className="mono"
-            />
-          </div>
+            >
+              <span style={{ fontSize: 12.5, color: '#64748b' }}>默认拦截阈值</span>
+              {isAdmin ? (
+                <InputNumber
+                  size="small"
+                  variant="borderless"
+                  min={0.4}
+                  max={0.95}
+                  step={0.05}
+                  value={db.promptConfig.block_threshold}
+                  onChange={async (val) => {
+                    if (typeof val === 'number') {
+                      try {
+                        await updatePromptConfig({ block_threshold: val });
+                        message.success(`全局拦截阈值已设为 ${val.toFixed(2)}`);
+                      } catch (err) {
+                        message.error((err as Error).message);
+                      }
+                    }
+                  }}
+                  style={{ width: 58, fontWeight: 700 }}
+                  className="mono"
+                />
+              ) : (
+                <span className="mono" style={{ fontWeight: 700, color: '#0f172a', paddingRight: 4 }}>
+                  {db.promptConfig.block_threshold.toFixed(2)}
+                </span>
+              )}
+            </div>
+          </Tooltip>
 
           <Button icon={<ExperimentOutlined />} onClick={() => setDrawerOpen(true)}>
             快速测试
@@ -244,6 +262,20 @@ export const PromptGuardPage: React.FC = () => {
                       width: 220,
                       render: (v: string) => <span style={{ fontWeight: 600, color: '#0f172a' }}>{v}</span>,
                     },
+                    ...(isAdmin
+                      ? [
+                          {
+                            title: '所属客户',
+                            key: 'owner',
+                            width: 165,
+                            render: (_: unknown, r: PromptRule) => (
+                              <Tag icon={<UserOutlined />} color="geekblue" style={{ margin: 0 }}>
+                                {r.owner || r.owner_username || '平台'}
+                              </Tag>
+                            ),
+                          },
+                        ]
+                      : []),
                     {
                       title: '分类',
                       dataIndex: 'category',

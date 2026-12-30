@@ -60,6 +60,9 @@ class RuleResponse(BaseModel):
 
     id: str
     module: RuleModule
+    owner_id: str = ""
+    owner_username: str = ""
+    owner: str = ""
     name: str
     pattern: str
     enabled: bool

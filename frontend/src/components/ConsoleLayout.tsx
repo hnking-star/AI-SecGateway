@@ -54,6 +54,12 @@ export const ConsoleLayout: React.FC = () => {
     return <Navigate to="/login" replace />;
   }
 
+  const isAdmin = session.role === 'admin';
+
+  if (!isAdmin && location.pathname.startsWith('/settings')) {
+    return <Navigate to="/apps" replace />;
+  }
+
   const selectedKey = location.pathname.startsWith('/apps/')
     ? '/apps'
     : location.pathname;
@@ -83,11 +89,15 @@ export const ConsoleLayout: React.FC = () => {
       icon: <FileProtectOutlined />,
       label: '数据脱敏防护',
     },
-    {
-      key: '/settings',
-      icon: <SettingOutlined />,
-      label: '系统设置',
-    },
+    ...(isAdmin
+      ? [
+          {
+            key: '/settings',
+            icon: <SettingOutlined />,
+            label: '系统设置',
+          },
+        ]
+      : []),
   ];
 
   const userMenu: MenuProps['items'] = [
@@ -119,14 +129,12 @@ export const ConsoleLayout: React.FC = () => {
 
   const roleColor: Record<UserRole, string> = {
     admin: '#1677ff',
-    employee: '#0891b2',
-    guest: '#64748b',
+    customer: '#0891b2',
   };
 
   const roleLabel: Record<UserRole, string> = {
     admin: '管理员',
-    employee: '研发',
-    guest: '访客',
+    customer: '客户',
   };
 
   return (

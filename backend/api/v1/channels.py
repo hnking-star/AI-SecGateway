@@ -4,7 +4,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, Depends, Query, Response, status
 
-from core.security import get_current_user, require_admin
+from core.security import require_admin
 from schemas.channel import (
     ChannelCreateRequest,
     ChannelPriorityRequest,
@@ -24,7 +24,7 @@ def list_channels(
     enabled: Optional[bool] = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
-    _: Dict[str, Any] = Depends(get_current_user),
+    _: Dict[str, Any] = Depends(require_admin),
 ) -> Dict[str, Any]:
     return channel_service.list_channels(
         provider=provider,
@@ -45,7 +45,7 @@ def create_channel(
 @router.get("/{channel_id}", response_model=ChannelResponse)
 def get_channel(
     channel_id: str,
-    _: Dict[str, Any] = Depends(get_current_user),
+    _: Dict[str, Any] = Depends(require_admin),
 ) -> Dict[str, Any]:
     return channel_service.get_channel(channel_id)
 
@@ -80,7 +80,7 @@ def move_channel_priority(
 @router.post("/{channel_id}/probe", response_model=ChannelProbeResponse)
 def probe_channel(
     channel_id: str,
-    _: Dict[str, Any] = Depends(get_current_user),
+    _: Dict[str, Any] = Depends(require_admin),
 ) -> Dict[str, Any]:
     return channel_service.probe_channel(channel_id)
 

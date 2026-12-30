@@ -19,7 +19,6 @@ __all__ = [
     "decode_access_token",
     "get_current_user",
     "require_admin",
-    "require_operator",
 ]
 
 
@@ -61,11 +60,5 @@ def get_current_user(authorization: Optional[str] = Header(default=None)) -> Dic
 
 def require_admin(current_user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
     if current_user.get("role") != "admin":
-        raise ForbiddenError("需要管理员权限")
-    return current_user
-
-
-def require_operator(current_user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
-    if current_user.get("role") not in ("admin", "employee"):
-        raise ForbiddenError("访客账号仅允许只读访问，无权执行变更操作")
+        raise ForbiddenError("仅平台管理员具备此操作权限")
     return current_user

@@ -7,6 +7,12 @@ from typing import Any, Dict, List, Optional, Tuple
 from core.database import gen_id, get_conn, now_str
 
 
+_APP_SELECT = (
+    "SELECT a.*, COALESCE(u.username, '') AS owner_username "
+    "FROM applications a LEFT JOIN users u ON a.owner_id = u.id"
+)
+
+
 def _row_to_app(row: sqlite3.Row) -> Dict[str, Any]:
     raw_modules = json.loads(row["modules_config_json"] or "[]")
     bindings = []
@@ -21,12 +27,15 @@ def _row_to_app(row: sqlite3.Row) -> Dict[str, Any]:
                 "config_json": item.get("config_json", {}),
             }
         )
+    keys = row.keys()
     return {
         "id": row["id"],
         "name": row["name"],
         "app_key": row["app_key"],
         "platform_type": row["platform_type"],
         "description": row["description"],
+        "owner_id": row["owner_id"] or "",
+        "owner_username": row["owner_username"] if "owner_username" in keys else "",
         "owner": row["owner"],
         "gw_api_key_masked": row["gw_api_key_masked"],
         "upstream_mode": row["upstream_mode"],
@@ -50,27 +59,31 @@ def list_apps(
     keyword: str = "",
     platform: str = "",
     status: str = "",
+    owner_id: Optional[str] = None,
     page: int = 1,
     page_size: int = 50,
 ) -> Tuple[List[Dict[str, Any]], int]:
     where = "WHERE 1=1"
     params: List[Any] = []
+    if owner_id is not None:
+        where += " AND a.owner_id = ?"
+        params.append(owner_id)
     if keyword:
-        where += " AND (LOWER(name) LIKE ? OR LOWER(app_key) LIKE ?)"
+        where += " AND (LOWER(a.name) LIKE ? OR LOWER(a.app_key) LIKE ?)"
         q = f"%{keyword.lower()}%"
         params.extend([q, q])
     if platform and platform != "all":
-        where += " AND platform_type = ?"
+        where += " AND a.platform_type = ?"
         params.append(platform)
     if status and status != "all":
-        where += " AND integration_status = ?"
+        where += " AND a.integration_status = ?"
         params.append(status)
 
     offset = max(0, (page - 1) * page_size)
     with get_conn() as conn:
-        total = conn.execute(f"SELECT COUNT(*) FROM applications {where}", params).fetchone()[0]
+        total = conn.execute(f"SELECT COUNT(*) FROM applications a {where}", params).fetchone()[0]
         rows = conn.execute(
-            f"SELECT * FROM applications {where} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+            f"{_APP_SELECT} {where} ORDER BY a.created_at DESC, a.rowid DESC LIMIT ? OFFSET ?",
             [*params, page_size, offset],
         ).fetchall()
     return [_row_to_app(r) for r in rows], int(total)
@@ -78,13 +91,13 @@ def list_apps(
 
 def get_by_id(app_id: str) -> Optional[Dict[str, Any]]:
     with get_conn() as conn:
-        row = conn.execute("SELECT * FROM applications WHERE id = ?", (app_id,)).fetchone()
+        row = conn.execute(f"{_APP_SELECT} WHERE a.id = ?", (app_id,)).fetchone()
         return _row_to_app(row) if row else None
 
 
 def get_by_key(app_key: str) -> Optional[Tuple[Dict[str, Any], str]]:
     with get_conn() as conn:
-        row = conn.execute("SELECT * FROM applications WHERE app_key = ?", (app_key,)).fetchone()
+        row = conn.execute(f"{_APP_SELECT} WHERE a.app_key = ?", (app_key,)).fetchone()
         if not row:
             return None
         return _row_to_app(row), row["gw_api_key_hash"]
@@ -96,6 +109,7 @@ def create_app(
     app_key: str,
     platform_type: str,
     description: str,
+    owner_id: str,
     owner: str,
     gw_api_key_masked: str,
     gw_api_key_hash: str,
@@ -112,13 +126,13 @@ def create_app(
         conn.execute(
             """
             INSERT INTO applications (
-                id, name, app_key, platform_type, description, owner,
+                id, name, app_key, platform_type, description, owner_id, owner,
                 gw_api_key_masked, gw_api_key_hash,
                 upstream_mode, upstream_base_url, upstream_api_key_masked, upstream_model,
                 upstream_status, upstream_latency_ms, integration_status, last_traffic_at,
                 enabled, today_requests, today_blocked, avg_latency_ms, modules_config_json,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, 'waiting_traffic', NULL, 1, 0, 0, 0, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, 'waiting_traffic', NULL, 1, 0, 0, 0, ?, ?, ?)
             """,
             (
                 app_id,
@@ -126,6 +140,7 @@ def create_app(
                 app_key,
                 platform_type,
                 description,
+                owner_id,
                 owner,
                 gw_api_key_masked,
                 gw_api_key_hash,
@@ -139,7 +154,7 @@ def create_app(
                 ts,
             ),
         )
-        row = conn.execute("SELECT * FROM applications WHERE id = ?", (app_id,)).fetchone()
+        row = conn.execute(f"{_APP_SELECT} WHERE a.id = ?", (app_id,)).fetchone()
         return _row_to_app(row)
 
 
@@ -188,7 +203,7 @@ def update_app(
                 app_id,
             ),
         )
-        updated = conn.execute("SELECT * FROM applications WHERE id = ?", (app_id,)).fetchone()
+        updated = conn.execute(f"{_APP_SELECT} WHERE a.id = ?", (app_id,)).fetchone()
         return _row_to_app(updated)
 
 
@@ -203,7 +218,7 @@ def set_enabled(app_id: str, enabled: Optional[bool]) -> Optional[Dict[str, Any]
             "UPDATE applications SET enabled = ?, integration_status = ?, updated_at = ? WHERE id = ?",
             (next_enabled, next_status, now_str(), app_id),
         )
-        updated = conn.execute("SELECT * FROM applications WHERE id = ?", (app_id,)).fetchone()
+        updated = conn.execute(f"{_APP_SELECT} WHERE a.id = ?", (app_id,)).fetchone()
         return _row_to_app(updated)
 
 
@@ -216,7 +231,7 @@ def update_gateway_key(app_id: str, masked_key: str, key_hash: str) -> Optional[
             "UPDATE applications SET gw_api_key_masked = ?, gw_api_key_hash = ?, updated_at = ? WHERE id = ?",
             (masked_key, key_hash, now_str(), app_id),
         )
-        updated = conn.execute("SELECT * FROM applications WHERE id = ?", (app_id,)).fetchone()
+        updated = conn.execute(f"{_APP_SELECT} WHERE a.id = ?", (app_id,)).fetchone()
         return _row_to_app(updated)
 
 
@@ -236,7 +251,7 @@ def record_probe(app_id: str, latency_ms: int) -> Optional[Dict[str, Any]]:
             """,
             (latency_ms, next_status, ts, ts, app_id),
         )
-        updated = conn.execute("SELECT * FROM applications WHERE id = ?", (app_id,)).fetchone()
+        updated = conn.execute(f"{_APP_SELECT} WHERE a.id = ?", (app_id,)).fetchone()
         return _row_to_app(updated)
 
 

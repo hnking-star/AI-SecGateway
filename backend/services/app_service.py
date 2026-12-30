@@ -5,22 +5,32 @@ from typing import Any, Dict, List, Optional
 
 from core.config import settings
 from core.database import default_modules_config, gen_id, generate_api_key, hash_secret, mask_secret
-from core.exceptions import ConflictError, NotFoundError
+from core.exceptions import ConflictError, ForbiddenError, NotFoundError
 from repositories import app_repo, log_repo, rule_repo
+
+
+def _check_app_access(app_obj: Dict[str, Any], current_user: Dict[str, Any]) -> None:
+    if current_user.get("role") == "admin":
+        return
+    if app_obj.get("owner_id") != current_user.get("id"):
+        raise ForbiddenError("无权访问或操作其他客户的应用")
 
 
 def list_apps(
     *,
+    current_user: Dict[str, Any],
     keyword: str = "",
     platform: str = "",
     status: str = "",
     page: int = 1,
     page_size: int = 50,
 ) -> Dict[str, Any]:
+    owner_filter = None if current_user.get("role") == "admin" else current_user["id"]
     items, total = app_repo.list_apps(
         keyword=keyword,
         platform=platform,
         status=status,
+        owner_id=owner_filter,
         page=page,
         page_size=page_size,
     )
@@ -32,14 +42,15 @@ def list_apps(
     }
 
 
-def get_app(app_id: str) -> Dict[str, Any]:
+def get_app(app_id: str, current_user: Dict[str, Any]) -> Dict[str, Any]:
     item = app_repo.get_by_id(app_id)
     if not item:
         raise NotFoundError("应用不存在")
+    _check_app_access(item, current_user)
     return item
 
 
-def create_app(data: Dict[str, Any], owner_name: str) -> Dict[str, Any]:
+def create_app(data: Dict[str, Any], current_user: Dict[str, Any]) -> Dict[str, Any]:
     platform = data.get("platform_type", "dify")
     app_key = (data.get("app_key") or "").strip() or f"app_{platform[:4]}_{gen_id('k').split('_')[1][:6]}"
     raw_gw_key = generate_api_key("asg_live_")
@@ -62,13 +73,21 @@ def create_app(data: Dict[str, Any], owner_name: str) -> Dict[str, Any]:
         guard_channel_id=str(prompt_cfg.get("default_channel_id", "ch_seed_1")),
     )
 
+    owner_id = current_user["id"]
+    owner_display = (
+        (data.get("owner") or current_user["display_name"])
+        if current_user.get("role") == "admin"
+        else current_user["display_name"]
+    )
+
     try:
         app_obj = app_repo.create_app(
             name=data["name"].strip(),
             app_key=app_key,
             platform_type=platform,
             description=data.get("description", "").strip(),
-            owner=data.get("owner") or owner_name,
+            owner_id=owner_id,
+            owner=owner_display,
             gw_api_key_masked=mask_secret(raw_gw_key),
             gw_api_key_hash=hash_secret(raw_gw_key),
             upstream_mode=upstream_mode,
@@ -123,10 +142,11 @@ def _merge_modules(existing_bindings: List[Dict[str, Any]], incoming: List[Dict[
     return merged
 
 
-def update_app(app_id: str, patch: Dict[str, Any]) -> Dict[str, Any]:
+def update_app(app_id: str, patch: Dict[str, Any], current_user: Dict[str, Any]) -> Dict[str, Any]:
     existing = app_repo.get_by_id(app_id)
     if not existing:
         raise NotFoundError("应用不存在")
+    _check_app_access(existing, current_user)
 
     upstream_mode = patch.get("upstream_mode")
     upstream_base_url = patch.get("upstream_base_url")
@@ -161,19 +181,31 @@ def update_app(app_id: str, patch: Dict[str, Any]) -> Dict[str, Any]:
     return updated
 
 
-def update_app_status(app_id: str, enabled: Optional[bool]) -> Dict[str, Any]:
+def update_app_status(app_id: str, enabled: Optional[bool], current_user: Dict[str, Any]) -> Dict[str, Any]:
+    existing = app_repo.get_by_id(app_id)
+    if not existing:
+        raise NotFoundError("应用不存在")
+    _check_app_access(existing, current_user)
     updated = app_repo.set_enabled(app_id, enabled)
     if not updated:
         raise NotFoundError("应用不存在")
     return updated
 
 
-def delete_app(app_id: str) -> None:
+def delete_app(app_id: str, current_user: Dict[str, Any]) -> None:
+    existing = app_repo.get_by_id(app_id)
+    if not existing:
+        raise NotFoundError("应用不存在")
+    _check_app_access(existing, current_user)
     if not app_repo.delete_app(app_id):
         raise NotFoundError("应用不存在")
 
 
-def rotate_app_key(app_id: str) -> Dict[str, Any]:
+def rotate_app_key(app_id: str, current_user: Dict[str, Any]) -> Dict[str, Any]:
+    existing = app_repo.get_by_id(app_id)
+    if not existing:
+        raise NotFoundError("应用不存在")
+    _check_app_access(existing, current_user)
     raw_gw_key = generate_api_key("asg_live_")
     updated = app_repo.update_gateway_key(
         app_id,
@@ -192,6 +224,7 @@ def probe_app(app_id: str, caller_user: Dict[str, Any]) -> Dict[str, Any]:
     existing = app_repo.get_by_id(app_id)
     if not existing:
         raise NotFoundError("应用不存在")
+    _check_app_access(existing, caller_user)
 
     latency = 12 if existing["upstream_mode"] == "mock" else 118
     updated = app_repo.record_probe(app_id, latency_ms=latency)

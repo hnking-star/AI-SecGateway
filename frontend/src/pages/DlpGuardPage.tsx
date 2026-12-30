@@ -24,6 +24,7 @@ import {
   ExperimentOutlined,
   PlayCircleOutlined,
   PlusOutlined,
+  UserOutlined,
 } from '@ant-design/icons';
 import { useAppStore } from '../store/AppContext';
 import { DlpDetectionLog, DlpRule, DlpTestResult } from '../types';
@@ -56,12 +57,14 @@ export const DlpGuardPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const {
     db,
+    session,
     createDlpRule,
     updateDlpRule,
     toggleDlpRule,
     deleteDlpRule,
     runDlpTest,
   } = useAppStore();
+  const isAdmin = session.role === 'admin';
 
   const [activeTab, setActiveTab] = useState<string>(searchParams.get('tab') || 'rules');
   const [logStatusFilter, setLogStatusFilter] = useState<string>('all');
@@ -180,9 +183,23 @@ export const DlpGuardPage: React.FC = () => {
                     {
                       title: '规则名称',
                       dataIndex: 'name',
-                      width: 240,
+                      width: 220,
                       render: (v: string) => <span style={{ fontWeight: 600 }}>{v}</span>,
                     },
+                    ...(isAdmin
+                      ? [
+                          {
+                            title: '所属客户',
+                            key: 'owner',
+                            width: 165,
+                            render: (_: unknown, r: DlpRule) => (
+                              <Tag icon={<UserOutlined />} color="geekblue" style={{ margin: 0 }}>
+                                {r.owner || r.owner_username || '平台'}
+                              </Tag>
+                            ),
+                          },
+                        ]
+                      : []),
                     {
                       title: '敏感类型',
                       dataIndex: 'entity_type',

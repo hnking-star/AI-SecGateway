@@ -29,7 +29,7 @@ class ModuleTestRequest(BaseModel):
     direction: str = "both"
     tool_name: Optional[str] = None
     arguments: Dict[str, Any] = Field(default_factory=dict)
-    caller_role: str = "employee"
+    caller_role: str = "customer"
     app_key: Optional[str] = None
     app_id: Optional[str] = None
 

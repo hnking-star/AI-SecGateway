@@ -7,8 +7,8 @@ import { UserRole } from '../types';
 
 const DEMO_ACCOUNTS: { role: UserRole; label: string; username: string; password: string }[] = [
   { role: 'admin', label: '管理员', username: 'sec_admin', password: 'admin123' },
-  { role: 'employee', label: '研发', username: 'emp_chenhao', password: 'emp123' },
-  { role: 'guest', label: '访客', username: 'guest_auditor', password: 'guest123' },
+  { role: 'customer', label: '客户 A', username: 'customer_a', password: 'cust123' },
+  { role: 'customer', label: '客户 B', username: 'customer_b', password: 'cust123' },
 ];
 
 export const LoginPage: React.FC = () => {
@@ -17,7 +17,7 @@ export const LoginPage: React.FC = () => {
   const { session, authReady, login } = useAppStore();
   const [form] = Form.useForm();
   const [loading, setLoading] = useState(false);
-  const [selectedRole, setSelectedRole] = useState<UserRole>('admin');
+  const [selectedUsername, setSelectedUsername] = useState<string>('sec_admin');
 
   if (authReady && session.loggedIn) {
     return <Navigate to="/apps" replace />;
@@ -37,7 +37,7 @@ export const LoginPage: React.FC = () => {
   };
 
   const handleQuickFill = (acc: (typeof DEMO_ACCOUNTS)[number]) => {
-    setSelectedRole(acc.role);
+    setSelectedUsername(acc.username);
     form.setFieldsValue({ username: acc.username, password: acc.password });
     message.info(`已填入${acc.label}默认账号 (${acc.username})`);
   };
@@ -142,10 +142,10 @@ export const LoginPage: React.FC = () => {
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
           {DEMO_ACCOUNTS.map((acc) => {
-            const active = selectedRole === acc.role;
+            const active = selectedUsername === acc.username;
             return (
               <Button
-                key={acc.role}
+                key={acc.username}
                 size="middle"
                 onClick={() => handleQuickFill(acc)}
                 style={{

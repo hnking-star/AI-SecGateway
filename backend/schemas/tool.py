@@ -9,7 +9,7 @@ class ToolCreateRequest(BaseModel):
     display_name: str = Field(..., min_length=1)
     category: str = "database"
     description: str = ""
-    allowed_roles: List[str] = Field(default_factory=lambda: ["admin", "employee"])
+    allowed_roles: List[str] = Field(default_factory=lambda: ["admin", "customer"])
     risk_level: str = "high"
     require_approval: bool = False
     enabled: bool = True
@@ -28,6 +28,9 @@ class ToolUpdateRequest(BaseModel):
 
 class ToolResponse(BaseModel):
     id: str
+    owner_id: str = ""
+    owner_username: str = ""
+    owner: str = ""
     tool_name: str
     display_name: str
     category: str

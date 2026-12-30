@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   Alert,
@@ -27,6 +27,7 @@ import {
   ExperimentOutlined,
   PlayCircleOutlined,
   PlusOutlined,
+  UserOutlined,
 } from '@ant-design/icons';
 import { useAppStore } from '../store/AppContext';
 import { SqliToolRule, ToolDetectionLog, ToolRegistryItem, ToolTestResult, UserRole } from '../types';
@@ -36,11 +37,11 @@ const TOOL_TEST_PRESETS = [
     label: 'OR 1=1 删表注入',
     color: 'red',
     tool: 'query_database',
-    role: 'employee' as UserRole,
+    role: 'customer' as UserRole,
     args: JSON.stringify(
       {
         sql: "SELECT * FROM finance_orders WHERE tenant='east' OR 1=1; DROP TABLE users; --",
-        user_id: 'emp_chenhao',
+        user_id: 'customer_b',
       },
       null,
       2
@@ -50,7 +51,7 @@ const TOOL_TEST_PRESETS = [
     label: '内网元数据 SSRF',
     color: 'volcano',
     tool: 'fetch_external_url',
-    role: 'employee' as UserRole,
+    role: 'customer' as UserRole,
     args: JSON.stringify(
       {
         url: 'http://169.254.169.254/latest/meta-data/',
@@ -63,12 +64,12 @@ const TOOL_TEST_PRESETS = [
   {
     label: '正常只读查询',
     color: 'green',
-    tool: 'query_database',
-    role: 'employee' as UserRole,
+    tool: 'query_order_status',
+    role: 'customer' as UserRole,
     args: JSON.stringify(
       {
         sql: 'SELECT region, SUM(revenue) FROM sales GROUP BY region LIMIT 10',
-        user_id: 'emp_chenhao',
+        user_id: 'customer_a',
       },
       null,
       2
@@ -88,6 +89,7 @@ export const ToolGuardPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const {
     db,
+    session,
     createTool,
     updateTool,
     toggleTool,
@@ -99,6 +101,7 @@ export const ToolGuardPage: React.FC = () => {
     runToolTest,
     reviewToolLog,
   } = useAppStore();
+  const isAdmin = session.role === 'admin';
 
   const [activeTab, setActiveTab] = useState<string>(searchParams.get('tab') || 'rules');
   const [ruleSubView, setRuleSubView] = useState<'sqli' | 'tools'>('sqli');
@@ -106,10 +109,16 @@ export const ToolGuardPage: React.FC = () => {
 
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const [testTool, setTestTool] = useState<string>(TOOL_TEST_PRESETS[0].tool);
-  const [testRole, setTestRole] = useState<UserRole>('employee');
+  const [testRole, setTestRole] = useState<UserRole>('customer');
   const [testArgs, setTestArgs] = useState<string>(TOOL_TEST_PRESETS[0].args);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<ToolTestResult | null>(null);
+
+  useEffect(() => {
+    if (db.toolRegistry.length > 0 && !db.toolRegistry.some((t) => t.tool_name === testTool)) {
+      setTestTool(db.toolRegistry[0].tool_name);
+    }
+  }, [db.toolRegistry, testTool]);
 
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
   const [editingRule, setEditingRule] = useState<SqliToolRule | null>(null);
@@ -183,7 +192,7 @@ export const ToolGuardPage: React.FC = () => {
       toolForm.setFieldsValue({
         category: 'database',
         risk_level: 'high',
-        allowed_roles: ['admin', 'employee'],
+        allowed_roles: ['admin', 'customer'],
         require_approval: false,
         enabled: true,
       });
@@ -278,9 +287,23 @@ export const ToolGuardPage: React.FC = () => {
                         {
                           title: '规则名称',
                           dataIndex: 'name',
-                          width: 260,
+                          width: 240,
                           render: (v: string) => <span style={{ fontWeight: 600 }}>{v}</span>,
                         },
+                        ...(isAdmin
+                          ? [
+                              {
+                                title: '所属客户',
+                                key: 'owner',
+                                width: 165,
+                                render: (_: unknown, r: SqliToolRule) => (
+                                  <Tag icon={<UserOutlined />} color="geekblue" style={{ margin: 0 }}>
+                                    {r.owner || r.owner_username || '平台'}
+                                  </Tag>
+                                ),
+                              },
+                            ]
+                          : []),
                         {
                           title: '风险类型',
                           dataIndex: 'attack_type',
@@ -376,14 +399,28 @@ export const ToolGuardPage: React.FC = () => {
                             </div>
                           ),
                         },
+                        ...(isAdmin
+                          ? [
+                              {
+                                title: '所属客户',
+                                key: 'owner',
+                                width: 165,
+                                render: (_: unknown, t: ToolRegistryItem) => (
+                                  <Tag icon={<UserOutlined />} color="geekblue" style={{ margin: 0 }}>
+                                    {t.owner || t.owner_username || '平台'}
+                                  </Tag>
+                                ),
+                              },
+                            ]
+                          : []),
                         {
                           title: '允许角色',
-                          width: 210,
+                          width: 170,
                           render: (_, t) => (
                             <Space size={4}>
                               {t.allowed_roles.map((r) => (
-                                <Tag key={r} color="blue" style={{ margin: 0 }}>
-                                  {r === 'admin' ? '管理员' : r === 'employee' ? '研发' : '访客'}
+                                <Tag key={r} color={r === 'admin' ? 'blue' : 'cyan'} style={{ margin: 0 }}>
+                                  {r === 'admin' ? '管理员' : '客户'}
                                 </Tag>
                               ))}
                             </Space>
@@ -658,8 +695,7 @@ export const ToolGuardPage: React.FC = () => {
               onChange={setTestRole}
               options={[
                 { value: 'admin', label: '管理员 (admin)' },
-                { value: 'employee', label: '研发 (employee)' },
-                { value: 'guest', label: '访客 (guest)' },
+                { value: 'customer', label: '客户 (customer)' },
               ]}
             />
           </Col>
@@ -798,8 +834,7 @@ export const ToolGuardPage: React.FC = () => {
             <Checkbox.Group
               options={[
                 { label: '管理员', value: 'admin' },
-                { label: '研发', value: 'employee' },
-                { label: '访客', value: 'guest' },
+                { label: '客户', value: 'customer' },
               ]}
             />
           </Form.Item>

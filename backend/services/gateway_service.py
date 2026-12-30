@@ -55,7 +55,7 @@ async def proxy_chat_completions(
                     raw_args = json.loads(raw_args)
                 except json.JSONDecodeError:
                     raw_args = {"raw": raw_args}
-            tool_results.append(await scan_tool_call(t_name, raw_args, caller_role="employee"))
+            tool_results.append(await scan_tool_call(t_name, raw_args, caller_role="customer"))
 
     # TODO: 后续在此处转发至上游真实模型 (app_obj["upstream_base_url"])
     reply_text = (
@@ -70,7 +70,7 @@ async def proxy_chat_completions(
         app_key=app_obj["app_key"],
         app_name=app_obj["name"],
         caller_user="gateway_client",
-        caller_role="employee",
+        caller_role="customer",
         summary=prompt_text[:160],
         risk_score=float(prompt_res.get("final_prob", 0.0)),
         status=prompt_res.get("decision", "allow"),

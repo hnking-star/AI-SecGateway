@@ -26,6 +26,7 @@ import {
   FileProtectOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
+  UserOutlined,
 } from '@ant-design/icons';
 import { useAppStore } from '../store/AppContext';
 import { getGatewayBaseUrl } from '../api/client';
@@ -35,9 +36,10 @@ export const AppDetailPage: React.FC = () => {
   const { message } = AntdApp.useApp();
   const { appId } = useParams<{ appId: string }>();
   const navigate = useNavigate();
-  const { db, rotateAppKey, probeApp, updateAppModuleBinding } = useAppStore();
+  const { db, session, rotateAppKey, probeApp, updateAppModuleBinding } = useAppStore();
+  const isAdmin = session.role === 'admin';
 
-  const app = db.applications.find((a) => a.id === appId) || db.applications[0];
+  const app = db.applications.find((a) => a.id === appId);
   const [rotatedKey, setRotatedKey] = useState<string | null>(null);
   const [probing, setProbing] = useState(false);
   const [codeModalOpen, setCodeModalOpen] = useState(false);
@@ -129,7 +131,7 @@ export const AppDetailPage: React.FC = () => {
   if (!app || !m1 || !m2 || !m3) {
     return (
       <div className="asg-card" style={{ padding: 48 }}>
-        <Empty description="未找到该应用" />
+        <Empty description="未找到该应用或无权访问" />
         <div style={{ textAlign: 'center', marginTop: 16 }}>
           <Button onClick={() => navigate('/apps')}>返回接入应用</Button>
         </div>
@@ -203,6 +205,11 @@ llm = ChatOpenAI(
             <span style={{ fontSize: 20, fontWeight: 750, color: '#0f172a' }}>{app.name}</span>
             <PlatformBadge type={app.platform_type} />
             <IntegrationStatusBadge status={app.integration_status} />
+            {isAdmin && (
+              <Tag icon={<UserOutlined />} color="geekblue" style={{ margin: 0 }}>
+                {app.owner || app.owner_username || '平台'}
+              </Tag>
+            )}
           </Space>
 
           <Space size={10}>

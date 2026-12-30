@@ -55,7 +55,7 @@ const EMPTY_SESSION: AuthSession = {
   id: '',
   username: '',
   displayName: '',
-  role: 'guest',
+  role: 'customer',
   department: '',
 };
 
@@ -198,10 +198,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [authReady, setAuthReady] = useState(false);
   const [loadingData, setLoadingData] = useState(false);
 
-  const loadAllData = useCallback(async (tokenOverride?: string) => {
+  const loadAllData = useCallback(async (tokenOverride?: string, roleOverride?: UserRole) => {
     setLoadingData(true);
     try {
       const opts = tokenOverride ? { token: tokenOverride } : {};
+      const isAdmin = roleOverride === 'admin';
       const [
         appsRes,
         promptCfgRes,
@@ -224,8 +225,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         apiFetch<PaginatedResult<ToolDetectionLog>>('/logs?module=tool', opts),
         apiFetch<PaginatedResult<DlpRule>>('/rules?module=dlp', opts),
         apiFetch<PaginatedResult<DlpDetectionLog>>('/logs?module=dlp', opts),
-        apiFetch<PaginatedResult<GuardChannel>>('/channels', opts),
-        apiFetch<PaginatedResult<User>>('/users', opts),
+        isAdmin
+          ? apiFetch<PaginatedResult<GuardChannel>>('/channels', opts)
+          : Promise.resolve({ items: [], total: 0, page: 1, page_size: 50 }),
+        isAdmin
+          ? apiFetch<PaginatedResult<User>>('/users', opts)
+          : Promise.resolve({ items: [], total: 0, page: 1, page_size: 50 }),
       ]);
 
       setDb({
@@ -258,7 +263,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const me = await apiFetch<{ user: User }>('/auth/me', { token });
         if (!active) return;
         setSession(userToSession(me.user));
-        await loadAllData(token);
+        await loadAllData(token, me.user.role);
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
           clearAuthToken();
@@ -286,7 +291,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
       setAuthToken(res.access_token);
       setSession(userToSession(res.user));
-      await loadAllData(res.access_token);
+      await loadAllData(res.access_token, res.user.role);
       return res.user;
     },
     [loadAllData]
@@ -299,8 +304,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const refreshAll = useCallback(async () => {
-    await loadAllData();
-  }, [loadAllData]);
+    await loadAllData(undefined, session.role);
+  }, [loadAllData, session.role]);
 
   // --- Applications (/api/v1/apps) ---
   const createApp: AppContextValue['createApp'] = useCallback(async (payload) => {
@@ -453,7 +458,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       '/modules/prompt/test',
       {
         method: 'POST',
-        body: JSON.stringify({ text, app_key: appKey || 'app_dify_cs01' }),
+        body: JSON.stringify(appKey ? { text, app_key: appKey } : { text }),
       }
     );
     setDb((prev) => ({ ...prev, promptLogs: [res.log, ...prev.promptLogs] }));
@@ -547,7 +552,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             tool_name: toolName,
             caller_role: callerRole,
             arguments: args,
-            app_key: appKey || 'app_lc_bi02',
+            ...(appKey ? { app_key: appKey } : {}),
           }),
         }
       );
@@ -608,12 +613,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const runDlpTest: AppContextValue['runDlpTest'] = useCallback(
-    async (text, direction = 'both', appKey = 'app_dify_cs01') => {
+    async (text, direction = 'both', appKey) => {
       const res = await apiFetch<{ result: DlpTestResult; log: DlpDetectionLog }>(
         '/modules/dlp/test',
         {
           method: 'POST',
-          body: JSON.stringify({ text, direction, app_key: appKey }),
+          body: JSON.stringify({
+            text,
+            direction,
+            ...(appKey ? { app_key: appKey } : {}),
+          }),
         }
       );
       setDb((prev) => ({ ...prev, dlpLogs: [res.log, ...prev.dlpLogs] }));

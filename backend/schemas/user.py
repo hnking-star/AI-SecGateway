@@ -1,7 +1,9 @@
 """用户账号资源 DTO。"""
 
-from typing import Optional
+from typing import Literal, Optional
 from pydantic import BaseModel, Field
+
+UserRole = Literal["admin", "customer"]
 
 
 class UserCreateRequest(BaseModel):
@@ -10,7 +12,7 @@ class UserCreateRequest(BaseModel):
     display_name: str = Field(..., min_length=1)
     email: str = ""
     department: str = ""
-    role: str = "employee"
+    role: UserRole = "customer"
     enabled: bool = True
 
 
@@ -18,7 +20,7 @@ class UserUpdateRequest(BaseModel):
     display_name: Optional[str] = None
     email: Optional[str] = None
     department: Optional[str] = None
-    role: Optional[str] = None
+    role: Optional[UserRole] = None
     enabled: Optional[bool] = None
     password: Optional[str] = None
 
@@ -29,7 +31,7 @@ class UserResponse(BaseModel):
     display_name: str
     email: str
     department: str
-    role: str
+    role: UserRole
     enabled: bool
     last_login_at: str
     created_at: str

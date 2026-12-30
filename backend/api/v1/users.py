@@ -4,7 +4,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, Depends, Query, Response, status
 
-from core.security import get_current_user, require_admin
+from core.security import require_admin
 from schemas.common import PaginatedResponse, StatusUpdateRequest
 from schemas.user import UserCreateRequest, UserResponse, UserUpdateRequest
 from services import user_service
@@ -19,7 +19,7 @@ def list_users(
     enabled: Optional[bool] = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
-    _: Dict[str, Any] = Depends(get_current_user),
+    _: Dict[str, Any] = Depends(require_admin),
 ) -> Dict[str, Any]:
     return user_service.list_users(
         keyword=keyword,
@@ -41,7 +41,7 @@ def create_user(
 @router.get("/{user_id}", response_model=UserResponse)
 def get_user(
     user_id: str,
-    _: Dict[str, Any] = Depends(get_current_user),
+    _: Dict[str, Any] = Depends(require_admin),
 ) -> Dict[str, Any]:
     return user_service.get_user(user_id)
 

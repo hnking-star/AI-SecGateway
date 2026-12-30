@@ -7,9 +7,19 @@ from typing import Any, Dict, List, Optional, Tuple
 from core.database import gen_id, get_conn, now_str
 
 
+_TOOL_SELECT = (
+    "SELECT t.*, COALESCE(u.username, '') AS owner_username, COALESCE(u.display_name, '') AS owner "
+    "FROM tool_whitelist t LEFT JOIN users u ON t.owner_id = u.id"
+)
+
+
 def _row_to_tool(row: sqlite3.Row) -> Dict[str, Any]:
+    keys = row.keys()
     return {
         "id": row["id"],
+        "owner_id": row["owner_id"] or "",
+        "owner_username": row["owner_username"] if "owner_username" in keys else "",
+        "owner": row["owner"] if "owner" in keys else "",
         "tool_name": row["tool_name"],
         "display_name": row["display_name"],
         "category": row["category"],
@@ -26,27 +36,31 @@ def list_tools(
     keyword: str = "",
     category: str = "",
     enabled: Optional[bool] = None,
+    owner_id: Optional[str] = None,
     page: int = 1,
     page_size: int = 50,
 ) -> Tuple[List[Dict[str, Any]], int]:
     where = "WHERE 1=1"
     params: List[Any] = []
+    if owner_id is not None:
+        where += " AND t.owner_id = ?"
+        params.append(owner_id)
     if keyword:
-        where += " AND (LOWER(tool_name) LIKE ? OR LOWER(display_name) LIKE ?)"
+        where += " AND (LOWER(t.tool_name) LIKE ? OR LOWER(t.display_name) LIKE ?)"
         q = f"%{keyword.lower()}%"
         params.extend([q, q])
     if category and category != "all":
-        where += " AND category = ?"
+        where += " AND t.category = ?"
         params.append(category)
     if enabled is not None:
-        where += " AND enabled = ?"
+        where += " AND t.enabled = ?"
         params.append(1 if enabled else 0)
 
     offset = max(0, (page - 1) * page_size)
     with get_conn() as conn:
-        total = conn.execute(f"SELECT COUNT(*) FROM tool_whitelist {where}", params).fetchone()[0]
+        total = conn.execute(f"SELECT COUNT(*) FROM tool_whitelist t {where}", params).fetchone()[0]
         rows = conn.execute(
-            f"SELECT * FROM tool_whitelist {where} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+            f"{_TOOL_SELECT} {where} ORDER BY t.created_at DESC, t.rowid DESC LIMIT ? OFFSET ?",
             [*params, page_size, offset],
         ).fetchall()
     return [_row_to_tool(r) for r in rows], int(total)
@@ -54,12 +68,13 @@ def list_tools(
 
 def get_by_id(tool_id: str) -> Optional[Dict[str, Any]]:
     with get_conn() as conn:
-        row = conn.execute("SELECT * FROM tool_whitelist WHERE id = ?", (tool_id,)).fetchone()
+        row = conn.execute(f"{_TOOL_SELECT} WHERE t.id = ?", (tool_id,)).fetchone()
         return _row_to_tool(row) if row else None
 
 
 def create_tool(
     *,
+    owner_id: str,
     tool_name: str,
     display_name: str,
     category: str,
@@ -74,11 +89,12 @@ def create_tool(
     with get_conn() as conn:
         conn.execute(
             """
-            INSERT INTO tool_whitelist (id, tool_name, display_name, category, description, allowed_roles_json, risk_level, require_approval, enabled, call_count_24h, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+            INSERT INTO tool_whitelist (id, owner_id, tool_name, display_name, category, description, allowed_roles_json, risk_level, require_approval, enabled, call_count_24h, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
             """,
             (
                 tid,
+                owner_id,
                 tool_name,
                 display_name,
                 category,
@@ -90,7 +106,7 @@ def create_tool(
                 ts,
             ),
         )
-        row = conn.execute("SELECT * FROM tool_whitelist WHERE id = ?", (tid,)).fetchone()
+        row = conn.execute(f"{_TOOL_SELECT} WHERE t.id = ?", (tid,)).fetchone()
         return _row_to_tool(row)
 
 
@@ -129,7 +145,7 @@ def update_tool(
                 tool_id,
             ),
         )
-        updated = conn.execute("SELECT * FROM tool_whitelist WHERE id = ?", (tool_id,)).fetchone()
+        updated = conn.execute(f"{_TOOL_SELECT} WHERE t.id = ?", (tool_id,)).fetchone()
         return _row_to_tool(updated)
 
 
@@ -140,7 +156,7 @@ def set_enabled(tool_id: str, enabled: Optional[bool]) -> Optional[Dict[str, Any
             return None
         next_val = (1 if enabled else 0) if enabled is not None else (0 if row["enabled"] else 1)
         conn.execute("UPDATE tool_whitelist SET enabled = ? WHERE id = ?", (next_val, tool_id))
-        updated = conn.execute("SELECT * FROM tool_whitelist WHERE id = ?", (tool_id,)).fetchone()
+        updated = conn.execute(f"{_TOOL_SELECT} WHERE t.id = ?", (tool_id,)).fetchone()
         return _row_to_tool(updated)
 
 

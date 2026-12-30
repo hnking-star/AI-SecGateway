@@ -2,8 +2,15 @@
 
 from typing import Any, Dict, Optional
 
-from core.exceptions import BadRequestError, NotFoundError
+from core.exceptions import BadRequestError, ForbiddenError, NotFoundError
 from repositories import rule_repo
+
+
+def _check_rule_access(rule_obj: Dict[str, Any], current_user: Dict[str, Any]) -> None:
+    if current_user.get("role") == "admin":
+        return
+    if rule_obj.get("owner_id") != current_user.get("id"):
+        raise ForbiddenError("无权访问或操作其他客户的防护规则")
 
 VALID_MODULES = ("prompt", "tool", "dlp")
 
@@ -83,6 +90,7 @@ def _extract_rule_config(module: str, data: Dict[str, Any], is_create: bool) -> 
 
 def list_rules(
     *,
+    current_user: Dict[str, Any],
     module: Optional[str] = None,
     keyword: str = "",
     enabled: Optional[bool] = None,
@@ -91,10 +99,12 @@ def list_rules(
 ) -> Dict[str, Any]:
     if module and module != "all":
         _validate_module(module)
+    owner_filter = None if current_user.get("role") == "admin" else current_user["id"]
     items, total = rule_repo.list_rules(
         module=module,
         keyword=keyword,
         enabled=enabled,
+        owner_id=owner_filter,
         page=page,
         page_size=page_size,
     )
@@ -106,18 +116,20 @@ def list_rules(
     }
 
 
-def get_rule(rule_id: str) -> Dict[str, Any]:
+def get_rule(rule_id: str, current_user: Dict[str, Any]) -> Dict[str, Any]:
     item = rule_repo.get_by_id(rule_id)
     if not item:
         raise NotFoundError("规则不存在")
+    _check_rule_access(item, current_user)
     return item
 
 
-def create_rule(data: Dict[str, Any]) -> Dict[str, Any]:
+def create_rule(data: Dict[str, Any], current_user: Dict[str, Any]) -> Dict[str, Any]:
     module = _validate_module(data["module"])
     config = _extract_rule_config(module, data, is_create=True)
     return rule_repo.create_rule(
         module=module,
+        owner_id=current_user["id"],
         name=data["name"].strip(),
         pattern=data["pattern"].strip(),
         enabled=bool(data.get("enabled", True)),
@@ -126,10 +138,11 @@ def create_rule(data: Dict[str, Any]) -> Dict[str, Any]:
     )
 
 
-def update_rule(rule_id: str, patch: Dict[str, Any]) -> Dict[str, Any]:
+def update_rule(rule_id: str, patch: Dict[str, Any], current_user: Dict[str, Any]) -> Dict[str, Any]:
     existing = rule_repo.get_by_id(rule_id)
     if not existing:
         raise NotFoundError("规则不存在")
+    _check_rule_access(existing, current_user)
 
     config_patch = _extract_rule_config(existing["module"], patch, is_create=False)
     updated = rule_repo.update_rule(
@@ -145,14 +158,22 @@ def update_rule(rule_id: str, patch: Dict[str, Any]) -> Dict[str, Any]:
     return updated
 
 
-def update_rule_status(rule_id: str, enabled: Optional[bool]) -> Dict[str, Any]:
+def update_rule_status(rule_id: str, enabled: Optional[bool], current_user: Dict[str, Any]) -> Dict[str, Any]:
+    existing = rule_repo.get_by_id(rule_id)
+    if not existing:
+        raise NotFoundError("规则不存在")
+    _check_rule_access(existing, current_user)
     updated = rule_repo.set_enabled(rule_id, enabled)
     if not updated:
         raise NotFoundError("规则不存在")
     return updated
 
 
-def delete_rule(rule_id: str) -> None:
+def delete_rule(rule_id: str, current_user: Dict[str, Any]) -> None:
+    existing = rule_repo.get_by_id(rule_id)
+    if not existing:
+        raise NotFoundError("规则不存在")
+    _check_rule_access(existing, current_user)
     if not rule_repo.delete_rule(rule_id):
         raise NotFoundError("规则不存在")
 

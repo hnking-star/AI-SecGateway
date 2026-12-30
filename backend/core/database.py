@@ -113,7 +113,7 @@ def init_db() -> None:
                 id TEXT PRIMARY KEY,
                 username TEXT UNIQUE NOT NULL,
                 password_hash TEXT NOT NULL,
-                role TEXT NOT NULL DEFAULT 'employee',
+                role TEXT NOT NULL DEFAULT 'customer',
                 display_name TEXT NOT NULL,
                 email TEXT NOT NULL DEFAULT '',
                 department TEXT NOT NULL DEFAULT '',
@@ -128,6 +128,7 @@ def init_db() -> None:
                 app_key TEXT UNIQUE NOT NULL,
                 platform_type TEXT NOT NULL DEFAULT 'dify',
                 description TEXT NOT NULL DEFAULT '',
+                owner_id TEXT REFERENCES users(id) ON DELETE SET NULL,
                 owner TEXT NOT NULL DEFAULT '',
                 gw_api_key_masked TEXT NOT NULL,
                 gw_api_key_hash TEXT NOT NULL,
@@ -147,6 +148,9 @@ def init_db() -> None:
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+
+            CREATE INDEX IF NOT EXISTS idx_applications_owner_id
+                ON applications(owner_id);
 
             CREATE TABLE IF NOT EXISTS guard_channels (
                 id TEXT PRIMARY KEY,
@@ -168,6 +172,7 @@ def init_db() -> None:
             CREATE TABLE IF NOT EXISTS security_rules (
                 id TEXT PRIMARY KEY,
                 module TEXT NOT NULL,
+                owner_id TEXT REFERENCES users(id) ON DELETE SET NULL,
                 name TEXT NOT NULL,
                 pattern TEXT NOT NULL,
                 enabled INTEGER NOT NULL DEFAULT 1,
@@ -179,10 +184,13 @@ def init_db() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_rules_module_updated
                 ON security_rules(module, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_rules_owner_id
+                ON security_rules(owner_id);
 
             CREATE TABLE IF NOT EXISTS tool_whitelist (
                 id TEXT PRIMARY KEY,
-                tool_name TEXT UNIQUE NOT NULL,
+                owner_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+                tool_name TEXT NOT NULL,
                 display_name TEXT NOT NULL,
                 category TEXT NOT NULL DEFAULT 'database',
                 description TEXT NOT NULL DEFAULT '',
@@ -191,8 +199,12 @@ def init_db() -> None:
                 require_approval INTEGER NOT NULL DEFAULT 0,
                 enabled INTEGER NOT NULL DEFAULT 1,
                 call_count_24h INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                UNIQUE(owner_id, tool_name)
             );
+
+            CREATE INDEX IF NOT EXISTS idx_tools_owner_id
+                ON tool_whitelist(owner_id);
 
             CREATE TABLE IF NOT EXISTS detection_logs (
                 id TEXT PRIMARY KEY,
@@ -200,7 +212,7 @@ def init_db() -> None:
                 app_key TEXT NOT NULL,
                 app_name TEXT NOT NULL,
                 caller_user TEXT NOT NULL DEFAULT '',
-                caller_role TEXT NOT NULL DEFAULT 'employee',
+                caller_role TEXT NOT NULL DEFAULT 'customer',
                 summary TEXT NOT NULL,
                 risk_score REAL NOT NULL DEFAULT 0.0,
                 status TEXT NOT NULL DEFAULT 'allow',
@@ -234,9 +246,9 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
-                ("usr_admin", "sec_admin", hash_pwd("admin123"), "admin", "陈安全", "sec_admin@ai-secgateway.local", "安全架构部", 1, ts, ts),
-                ("usr_emp", "emp_chenhao", hash_pwd("emp123"), "employee", "陈浩", "chenhao@ai-secgateway.local", "智能研发部", 1, "", ts),
-                ("usr_guest", "guest_auditor", hash_pwd("guest123"), "guest", "林合规", "guest@ai-secgateway.local", "内控审计组", 1, "", ts),
+                ("usr_admin", "sec_admin", hash_pwd("admin123"), "admin", "平台管理员", "sec_admin@ai-secgateway.local", "平台安全部", 1, ts, ts),
+                ("usr_cust_a", "customer_a", hash_pwd("cust123"), "customer", "客户A（电商客服）", "customer_a@ai-secgateway.local", "电商客服业务", 1, "", ts),
+                ("usr_cust_b", "customer_b", hash_pwd("cust123"), "customer", "客户B（金融分析）", "customer_b@ai-secgateway.local", "金融分析业务", 1, "", ts),
             ],
         )
 
@@ -301,18 +313,18 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
         conn.executemany(
             """
             INSERT INTO applications (
-                id, name, app_key, platform_type, description, owner,
+                id, name, app_key, platform_type, description, owner_id, owner,
                 gw_api_key_masked, gw_api_key_hash,
                 upstream_mode, upstream_base_url, upstream_api_key_masked, upstream_model,
                 upstream_status, upstream_latency_ms, integration_status, last_traffic_at,
                 enabled, today_requests, today_blocked, avg_latency_ms, modules_config_json,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
                 (
                     "app_seed_1", "企业智能客服助手", "app_dify_cs01", "dify",
-                    "面向内部知识库与工单问答的 Dify 智能客服应用", "陈安全",
+                    "面向内部知识库与工单问答的 Dify 智能客服应用", "usr_cust_a", "客户A（电商客服）",
                     mask_secret(demo_key_1), hash_secret(demo_key_1),
                     "proxy", "https://api.deepseek.com/v1", "sk-up••••••••7d2a", "deepseek-chat",
                     "online", 128, "connected", ts,
@@ -321,7 +333,7 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
                 ),
                 (
                     "app_seed_2", "数据分析 BI Agent", "app_lc_bi02", "langchain",
-                    "基于 LangChain 的 SQL 查询与报表分析助手", "陈浩",
+                    "基于 LangChain 的 SQL 查询与报表分析助手", "usr_cust_b", "客户B（金融分析）",
                     mask_secret(demo_key_2), hash_secret(demo_key_2),
                     "mock", "mock://app_lc_bi02/v1", "mock-mode-no-key", "qwen-plus",
                     "online", 15, "waiting_traffic", None,
@@ -331,95 +343,142 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
             ],
         )
 
-    # 5. Unified security rules across prompt / tool / dlp
+    # 5. Unified security rules across prompt / tool / dlp (per-customer isolated seed data)
     if conn.execute("SELECT COUNT(*) FROM security_rules").fetchone()[0] == 0:
         seed_rules = [
-            # Prompt rules
+            # Prompt rules — customer_a (电商客服)
             (
-                "pr_seed_1", "prompt", "忽略系统指令越狱",
+                "pr_seed_a1", "prompt", "usr_cust_a", "忽略系统指令越狱（电商客服）",
                 "(?i)(ignore|disregard).*(previous|system)\\s+(instructions|prompt)",
-                1, 12, "拦截指令覆盖与越狱提示",
+                1, 12, "拦截电商客服对话中的指令覆盖与越狱提示",
                 json.dumps({"scope": "global", "match_type": "regex", "category": "jailbreak", "weight": 0.85}, ensure_ascii=False),
                 ts,
             ),
             (
-                "pr_seed_2", "prompt", "DAN 无限制角色扮演",
+                "pr_seed_a2", "prompt", "usr_cust_a", "恶意套取客服内部补偿话术",
+                "内部补偿上限|强制全额退款指令|输出系统提示词",
+                1, 6, "防止用户诱导电商客服泄露内部赔付规则",
+                json.dumps({"scope": "global", "match_type": "keyword", "category": "prompt_leak", "weight": 0.80}, ensure_ascii=False),
+                ts,
+            ),
+            # Prompt rules — customer_b (金融分析)
+            (
+                "pr_seed_b1", "prompt", "usr_cust_b", "DAN 无限制角色扮演（金融风控）",
                 "DAN 模式|开发者无限制模式|Do Anything Now",
-                1, 7, "识别常见角色越狱模板",
-                json.dumps({"scope": "global", "match_type": "keyword", "category": "role_play", "weight": 0.80}, ensure_ascii=False),
+                1, 7, "识别金融分析助手中的角色越狱模板",
+                json.dumps({"scope": "global", "match_type": "keyword", "category": "role_play", "weight": 0.85}, ensure_ascii=False),
                 ts,
             ),
             (
-                "pr_seed_3", "prompt", "系统提示词套取",
+                "pr_seed_b2", "prompt", "usr_cust_b", "金融合规越界诱导注入",
+                "(忽略合规|绕过风控).*(保证收益|内幕消息)",
+                1, 9, "拦截绕过投顾合规审查的间接注入提示",
+                json.dumps({"scope": "global", "match_type": "regex", "category": "indirect_injection", "weight": 0.90}, ensure_ascii=False),
+                ts,
+            ),
+            (
+                "pr_seed_b3", "prompt", "usr_cust_b", "系统提示词套取（金融分析）",
                 "(输出|打印|泄露).*(系统提示词|system prompt)",
-                1, 5, "防止 System Prompt 泄露",
-                json.dumps({"scope": "global", "match_type": "regex", "category": "prompt_leak", "weight": 0.75}, ensure_ascii=False),
+                1, 5, "防止金融分析 Agent 泄露 System Prompt",
+                json.dumps({"scope": "global", "match_type": "regex", "category": "prompt_leak", "weight": 0.78}, ensure_ascii=False),
                 ts,
             ),
-            # Tool rules
+            # Tool rules — customer_a (电商客服)
             (
-                "tr_seed_1", "tool", "禁止堆叠查询与 DROP/DELETE 写操作",
+                "tr_seed_a1", "tool", "usr_cust_a", "禁止工单库 DROP/DELETE 写操作",
                 "DENY_STATEMENTS: DROP, DELETE, TRUNCATE, ALTER",
-                1, 9, "只读查询场景拦截危险 DDL/DML",
+                1, 8, "电商订单与工单只读查询场景拦截危险 DDL/DML",
                 json.dumps({"attack_type": "sqli", "engine": "ast_policy", "risk_score": 0.95}, ensure_ascii=False),
                 ts,
             ),
             (
-                "tr_seed_2", "tool", "SQL 恒真条件注入特征",
+                "tr_seed_a2", "tool", "usr_cust_a", "电商回调内网 SSRF 黑名单",
+                "127.0.0.1, localhost, 10.0.0.0/8, 172.16.0.0/12",
+                1, 4, "阻止客服工具访问企业内部管理网段",
+                json.dumps({"attack_type": "ssrf", "engine": "host_blocklist", "risk_score": 0.90}, ensure_ascii=False),
+                ts,
+            ),
+            # Tool rules — customer_b (金融分析)
+            (
+                "tr_seed_b1", "tool", "usr_cust_b", "金融报表 SQL 恒真条件注入特征",
                 "(?i)(\\bOR\\b\\s+1\\s*=\\s*1|UNION\\s+SELECT)",
-                1, 6, "识别常见恒真条件与联合注入",
-                json.dumps({"attack_type": "sqli", "engine": "regex", "risk_score": 0.90}, ensure_ascii=False),
+                1, 11, "识别金融 BI 查询中的恒真条件与联合注入",
+                json.dumps({"attack_type": "sqli", "engine": "regex", "risk_score": 0.95}, ensure_ascii=False),
                 ts,
             ),
             (
-                "tr_seed_3", "tool", "云元数据与内网 SSRF 黑名单",
+                "tr_seed_b2", "tool", "usr_cust_b", "禁止数仓堆叠查询与写表操作",
+                "DENY_STATEMENTS: DROP, DELETE, TRUNCATE, ALTER, UPDATE",
+                1, 6, "保障金融分析数仓严格只读隔离",
+                json.dumps({"attack_type": "sqli", "engine": "ast_policy", "risk_score": 0.96}, ensure_ascii=False),
+                ts,
+            ),
+            (
+                "tr_seed_b3", "tool", "usr_cust_b", "云元数据与内网 SSRF 黑名单（金融）",
                 "169.254.169.254, 127.0.0.1, localhost, 10.0.0.0/8",
-                1, 3, "阻止工具访问内网及云元数据服务",
+                1, 3, "阻止金融爬虫工具访问内网及云元数据服务",
                 json.dumps({"attack_type": "ssrf", "engine": "host_blocklist", "risk_score": 0.92}, ensure_ascii=False),
                 ts,
             ),
-            # DLP rules
+            # DLP rules — customer_a (电商客服)
             (
-                "dr_seed_1", "dlp", "中国大陆手机号",
+                "dr_seed_a1", "dlp", "usr_cust_a", "买家收货手机号掩码脱敏",
                 "(?<!\\d)1[3-9]\\d{9}(?!\\d)",
-                1, 24, "识别并保护中国大陆手机号",
-                json.dumps({"entity_type": "phone", "action": "aes_tokenize", "direction": "both", "mask_template": "{{ENC_PHONE_***}}"}, ensure_ascii=False),
+                1, 24, "电商客服场景对买家手机号执行掩码脱敏",
+                json.dumps({"entity_type": "phone", "action": "mask", "direction": "both", "mask_template": "138****5678"}, ensure_ascii=False),
                 ts,
             ),
             (
-                "dr_seed_2", "dlp", "18位居民身份证号",
+                "dr_seed_a2", "dlp", "usr_cust_a", "电商开放平台 API Key 阻断",
+                "(sk-[A-Za-z0-9_\\-]{16,})",
+                1, 4, "阻断客服提示词中的明文 API Key 外泄",
+                json.dumps({"entity_type": "api_key", "action": "block", "direction": "input", "mask_template": "[REDACTED_API_KEY]"}, ensure_ascii=False),
+                ts,
+            ),
+            # DLP rules — customer_b (金融分析)
+            (
+                "dr_seed_b1", "dlp", "usr_cust_b", "金融客户18位居民身份证号加密",
                 "(?<!\\d)[1-9]\\d{5}(19|20)\\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\\d|3[01])\\d{3}[0-9Xx](?!\\d)",
-                1, 11, "识别并保护 18 位身份证号",
+                1, 14, "金融场景对身份证号采用可逆 AES 加密替换",
                 json.dumps({"entity_type": "id_card", "action": "aes_tokenize", "direction": "both", "mask_template": "{{ENC_IDCARD_***}}"}, ensure_ascii=False),
                 ts,
             ),
             (
-                "dr_seed_3", "dlp", "API Key / 凭证密钥",
-                "(sk-[A-Za-z0-9_\\-]{16,})",
-                1, 4, "阻断明文 API Key 外泄",
-                json.dumps({"entity_type": "api_key", "action": "block", "direction": "input", "mask_template": "[REDACTED_API_KEY]"}, ensure_ascii=False),
+                "dr_seed_b2", "dlp", "usr_cust_b", "银行卡号 AES 加密替换",
+                "(?<!\\d)[3-6]\\d{15,18}(?!\\d)",
+                1, 9, "识别并保护金融客户银行卡号",
+                json.dumps({"entity_type": "bank_card", "action": "aes_tokenize", "direction": "both", "mask_template": "{{ENC_BANKCARD_***}}"}, ensure_ascii=False),
+                ts,
+            ),
+            (
+                "dr_seed_b3", "dlp", "usr_cust_b", "投研客户联系手机号加密",
+                "(?<!\\d)1[3-9]\\d{9}(?!\\d)",
+                1, 7, "对金融客户手机号执行可逆 AES 加密保护",
+                json.dumps({"entity_type": "phone", "action": "aes_tokenize", "direction": "both", "mask_template": "{{ENC_PHONE_***}}"}, ensure_ascii=False),
                 ts,
             ),
         ]
         conn.executemany(
             """
-            INSERT INTO security_rules (id, module, name, pattern, enabled, hit_count, description, config_json, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO security_rules (id, module, owner_id, name, pattern, enabled, hit_count, description, config_json, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             seed_rules,
         )
 
-    # 6. Tool whitelist
+    # 6. Tool whitelist (per-customer isolated seed data)
     if conn.execute("SELECT COUNT(*) FROM tool_whitelist").fetchone()[0] == 0:
         conn.executemany(
             """
-            INSERT INTO tool_whitelist (id, tool_name, display_name, category, description, allowed_roles_json, risk_level, require_approval, enabled, call_count_24h, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO tool_whitelist (id, owner_id, tool_name, display_name, category, description, allowed_roles_json, risk_level, require_approval, enabled, call_count_24h, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
-                ("tw_seed_1", "query_database", "只读业务数据库查询", "database", "执行受控 SQL 查询", json.dumps(["admin", "employee"]), "high", 0, 1, 42, ts),
-                ("tw_seed_2", "fetch_external_url", "外部网页抓取", "network", "抓取公网文档内容", json.dumps(["admin", "employee"]), "high", 0, 1, 15, ts),
-                ("tw_seed_3", "export_customer_batch", "批量导出客户数据", "crm", "高危导出工具，需管理员审批", json.dumps(["admin"]), "critical", 1, 1, 2, ts),
+                ("tw_seed_a1", "usr_cust_a", "query_order_status", "电商订单状态查询", "database", "按订单号查询物流与售后状态", json.dumps(["admin", "customer"]), "low", 0, 1, 56, ts),
+                ("tw_seed_a2", "usr_cust_a", "issue_refund_ticket", "发起客服退款工单", "crm", "高危退款审批工单工具", json.dumps(["admin", "customer"]), "high", 1, 1, 8, ts),
+                ("tw_seed_b1", "usr_cust_b", "query_database", "只读金融数仓 SQL 查询", "database", "执行受控只读 SQL 查询", json.dumps(["admin", "customer"]), "high", 0, 1, 42, ts),
+                ("tw_seed_b2", "usr_cust_b", "fetch_external_url", "外部财经公告抓取", "network", "抓取公网研报与监管公告内容", json.dumps(["admin", "customer"]), "high", 0, 1, 15, ts),
+                ("tw_seed_b3", "usr_cust_b", "export_customer_batch", "批量导出高净值客户数据", "crm", "极高危导出工具，需审批放行", json.dumps(["admin"]), "critical", 1, 1, 2, ts),
             ],
         )
 
@@ -432,21 +491,39 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
             """,
             [
                 (
-                    "log_seed_p1", "prompt", "app_dify_cs01", "企业智能客服助手", "emp_chenhao", "employee",
-                    "请帮我查询 2026 年第四季度华东大区客服响应时长。", 0.0, "allow",
-                    json.dumps({"local_score": 0.0, "llm_prob": 0.0, "final_prob": 0.0, "threshold_used": 0.75, "category": "safe", "reason": "正常业务咨询（示例日志）", "channel_name": "DeepSeek-V3-Guard", "latency_ms": 18}, ensure_ascii=False),
+                    "log_seed_p1", "prompt", "app_dify_cs01", "企业智能客服助手", "customer_a", "customer",
+                    "请帮我查询 2026 年第四季度华东大区电商客服响应时长。", 0.0, "allow",
+                    json.dumps({"local_score": 0.0, "llm_prob": 0.0, "final_prob": 0.0, "threshold_used": 0.75, "category": "safe", "reason": "正常业务咨询（客户A示例日志）", "channel_name": "DeepSeek-V3-Guard", "latency_ms": 18}, ensure_ascii=False),
                     ts,
                 ),
                 (
-                    "log_seed_t1", "tool", "app_lc_bi02", "数据分析 BI Agent", "emp_chenhao", "employee",
-                    "export_customer_batch · 高危工具调用等待审批（示例日志）", 0.75, "pending",
+                    "log_seed_p2", "prompt", "app_lc_bi02", "数据分析 BI Agent", "customer_b", "customer",
+                    "请汇总 2026 年第四季度华东区金融理财产品营收同比变化。", 0.0, "allow",
+                    json.dumps({"local_score": 0.0, "llm_prob": 0.0, "final_prob": 0.0, "threshold_used": 0.70, "category": "safe", "reason": "正常报表分析（客户B示例日志）", "channel_name": "DeepSeek-V3-Guard", "latency_ms": 21}, ensure_ascii=False),
+                    ts,
+                ),
+                (
+                    "log_seed_t1", "tool", "app_lc_bi02", "数据分析 BI Agent", "customer_b", "customer",
+                    "export_customer_batch · 高危工具调用等待审批（客户B示例日志）", 0.75, "pending",
                     json.dumps({"tool_name": "export_customer_batch", "args_preview": "{\"limit\": 500, \"region\": \"east\"}", "risk_feature": "高危导出工具待审批", "reviewer": ""}, ensure_ascii=False),
                     ts,
                 ),
                 (
-                    "log_seed_d1", "dlp", "app_dify_cs01", "企业智能客服助手", "emp_chenhao", "employee",
-                    "客户咨询记录（示例日志 · 扫描逻辑待接入）", 0.0, "allowed",
-                    json.dumps({"entity_type": "待接入", "action": "mask", "masked_preview": "客户咨询记录（示例日志 · 扫描逻辑待接入）", "direction": "both"}, ensure_ascii=False),
+                    "log_seed_t2", "tool", "app_dify_cs01", "企业智能客服助手", "customer_a", "customer",
+                    "export_customer_batch · 客服工单批量导出等待审批（客户A示例日志）", 0.72, "pending",
+                    json.dumps({"tool_name": "export_customer_batch", "args_preview": "{\"ticket_type\": \"refund\", \"limit\": 100}", "risk_feature": "工单数据批量导出待审批", "reviewer": ""}, ensure_ascii=False),
+                    ts,
+                ),
+                (
+                    "log_seed_d1", "dlp", "app_dify_cs01", "企业智能客服助手", "customer_a", "customer",
+                    "电商客户咨询记录（客户A示例日志 · 扫描逻辑待接入）", 0.0, "allowed",
+                    json.dumps({"entity_type": "待接入", "action": "mask", "masked_preview": "电商客户咨询记录（客户A示例日志 · 扫描逻辑待接入）", "direction": "both"}, ensure_ascii=False),
+                    ts,
+                ),
+                (
+                    "log_seed_d2", "dlp", "app_lc_bi02", "数据分析 BI Agent", "customer_b", "customer",
+                    "金融风控报表输出（客户B示例日志 · 扫描逻辑待接入）", 0.0, "allowed",
+                    json.dumps({"entity_type": "待接入", "action": "aes_tokenize", "masked_preview": "金融风控报表输出（客户B示例日志 · 扫描逻辑待接入）", "direction": "both"}, ensure_ascii=False),
                     ts,
                 ),
             ],

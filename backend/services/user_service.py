@@ -47,7 +47,7 @@ def create_user(data: Dict[str, Any]) -> Dict[str, Any]:
             display_name=data["display_name"].strip(),
             email=data.get("email", "").strip(),
             department=data.get("department", "").strip(),
-            role=data.get("role", "employee"),
+            role=data.get("role", "customer"),
             enabled=bool(data.get("enabled", True)),
         )
     except sqlite3.IntegrityError as exc:

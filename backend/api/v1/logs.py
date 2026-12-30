@@ -4,7 +4,7 @@ from typing import Any, Dict
 
 from fastapi import APIRouter, Depends, Query
 
-from core.security import get_current_user, require_operator
+from core.security import get_current_user
 from schemas.common import PaginatedResponse
 from schemas.log import LogResponse, LogReviewRequest, ModuleTestRequest, ModuleTestResponse
 from services import log_service
@@ -20,9 +20,10 @@ def list_logs(
     log_status: str = Query(default="", alias="status"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
-    _: Dict[str, Any] = Depends(get_current_user),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ) -> Dict[str, Any]:
     return log_service.list_logs(
+        current_user=current_user,
         module=module,
         app_id=app_id,
         app_key=app_key,
@@ -35,18 +36,18 @@ def list_logs(
 @router.get("/logs/{log_id}", response_model=LogResponse)
 def get_log(
     log_id: str,
-    _: Dict[str, Any] = Depends(get_current_user),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ) -> Dict[str, Any]:
-    return log_service.get_log(log_id)
+    return log_service.get_log(log_id, current_user=current_user)
 
 
 @router.patch("/logs/{log_id}/review", response_model=LogResponse)
 def review_log(
     log_id: str,
     req: LogReviewRequest,
-    current_user: Dict[str, Any] = Depends(require_operator),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ) -> Dict[str, Any]:
-    return log_service.review_log(log_id, status=req.status, reviewer=current_user["username"])
+    return log_service.review_log(log_id, status=req.status, current_user=current_user)
 
 
 @router.post("/modules/{module}/test", response_model=ModuleTestResponse)
