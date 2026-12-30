@@ -21,6 +21,10 @@ export type DegradePolicy = 'fail_open_local' | 'fail_closed' | 'allow_passthrou
 
 export interface GuardChannel {
   id: string;
+  owner_id?: string;
+  owner_username?: string;
+  owner?: string;
+  is_global?: boolean;
   name: string;
   provider: 'deepseek' | 'siliconflow' | 'openai' | 'ollama' | 'qwen';
   base_url: string;

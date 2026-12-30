@@ -234,9 +234,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         apiFetch<PaginatedResult<ToolDetectionLog>>('/logs?module=tool', opts),
         apiFetch<PaginatedResult<DlpRule>>('/rules?module=dlp', opts),
         apiFetch<PaginatedResult<DlpDetectionLog>>('/logs?module=dlp', opts),
-        isAdmin
-          ? apiFetch<PaginatedResult<GuardChannel>>('/channels', opts)
-          : Promise.resolve({ items: [], total: 0, page: 1, page_size: 50 }),
+        apiFetch<PaginatedResult<GuardChannel>>('/channels', opts),
         isAdmin
           ? apiFetch<PaginatedResult<User>>('/users', opts)
           : Promise.resolve({ items: [], total: 0, page: 1, page_size: 50 }),

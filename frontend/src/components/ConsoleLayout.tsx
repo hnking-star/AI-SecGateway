@@ -56,16 +56,14 @@ export const ConsoleLayout: React.FC = () => {
 
   const isAdmin = session.role === 'admin';
 
-  if (!isAdmin && location.pathname.startsWith('/settings')) {
-    return <Navigate to="/apps" replace />;
-  }
-
   const selectedKey = location.pathname.startsWith('/apps/')
     ? '/apps'
     : location.pathname;
 
   const pageTitle = location.pathname.startsWith('/apps/')
     ? '应用防护管理'
+    : location.pathname === '/settings' && !isAdmin
+    ? '模型配置'
     : ROUTE_TITLES[location.pathname] || 'AI-SecGateway';
 
   const menuItems: MenuProps['items'] = [
@@ -89,15 +87,11 @@ export const ConsoleLayout: React.FC = () => {
       icon: <FileProtectOutlined />,
       label: '数据脱敏防护',
     },
-    ...(isAdmin
-      ? [
-          {
-            key: '/settings',
-            icon: <SettingOutlined />,
-            label: '系统设置',
-          },
-        ]
-      : []),
+    {
+      key: '/settings',
+      icon: <SettingOutlined />,
+      label: isAdmin ? '系统设置' : '模型配置',
+    },
   ];
 
   const userMenu: MenuProps['items'] = [

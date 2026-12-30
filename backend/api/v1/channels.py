@@ -1,10 +1,10 @@
-"""三方检测模型渠道资源控制器 (/api/v1/channels)。"""
+"""三方检测模型渠道资源控制器 (/api/v1/channels，支持管理员全局 + 客户私有隔离)。"""
 
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, Depends, Query, Response, status
 
-from core.security import require_admin
+from core.security import get_current_user
 from schemas.channel import (
     ChannelCreateRequest,
     ChannelPriorityRequest,
@@ -24,9 +24,10 @@ def list_channels(
     enabled: Optional[bool] = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
-    _: Dict[str, Any] = Depends(require_admin),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ) -> Dict[str, Any]:
     return channel_service.list_channels(
+        current_user=current_user,
         provider=provider,
         enabled=enabled,
         page=page,
@@ -37,58 +38,62 @@ def list_channels(
 @router.post("", response_model=ChannelResponse, status_code=status.HTTP_201_CREATED)
 def create_channel(
     req: ChannelCreateRequest,
-    _: Dict[str, Any] = Depends(require_admin),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ) -> Dict[str, Any]:
-    return channel_service.create_channel(req.model_dump())
+    return channel_service.create_channel(req.model_dump(), current_user=current_user)
 
 
 @router.get("/{channel_id}", response_model=ChannelResponse)
 def get_channel(
     channel_id: str,
-    _: Dict[str, Any] = Depends(require_admin),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ) -> Dict[str, Any]:
-    return channel_service.get_channel(channel_id)
+    return channel_service.get_channel(channel_id, current_user=current_user)
 
 
 @router.put("/{channel_id}", response_model=ChannelResponse)
 def update_channel(
     channel_id: str,
     req: ChannelUpdateRequest,
-    _: Dict[str, Any] = Depends(require_admin),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ) -> Dict[str, Any]:
-    return channel_service.update_channel(channel_id, req.model_dump(exclude_unset=True))
+    return channel_service.update_channel(
+        channel_id,
+        req.model_dump(exclude_unset=True),
+        current_user=current_user,
+    )
 
 
 @router.patch("/{channel_id}/status", response_model=ChannelResponse)
 def update_channel_status(
     channel_id: str,
     req: StatusUpdateRequest = Body(default_factory=StatusUpdateRequest),
-    _: Dict[str, Any] = Depends(require_admin),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ) -> Dict[str, Any]:
-    return channel_service.update_channel_status(channel_id, req.enabled)
+    return channel_service.update_channel_status(channel_id, req.enabled, current_user=current_user)
 
 
 @router.patch("/{channel_id}/priority", response_model=PaginatedResponse[ChannelResponse])
 def move_channel_priority(
     channel_id: str,
     req: ChannelPriorityRequest,
-    _: Dict[str, Any] = Depends(require_admin),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ) -> Dict[str, Any]:
-    return channel_service.move_channel_priority(channel_id, req.direction)
+    return channel_service.move_channel_priority(channel_id, req.direction, current_user=current_user)
 
 
 @router.post("/{channel_id}/probe", response_model=ChannelProbeResponse)
 def probe_channel(
     channel_id: str,
-    _: Dict[str, Any] = Depends(require_admin),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ) -> Dict[str, Any]:
-    return channel_service.probe_channel(channel_id)
+    return channel_service.probe_channel(channel_id, current_user=current_user)
 
 
 @router.delete("/{channel_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_channel(
     channel_id: str,
-    _: Dict[str, Any] = Depends(require_admin),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ) -> Response:
-    channel_service.delete_channel(channel_id)
+    channel_service.delete_channel(channel_id, current_user=current_user)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

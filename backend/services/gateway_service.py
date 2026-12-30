@@ -64,13 +64,13 @@ def _get_binding(app_obj: Dict[str, Any], module_code: str) -> Dict[str, Any]:
     return {"module_code": module_code, "enabled": True, "config_json": {}}
 
 
-def _resolve_guard_channel(m1_cfg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _resolve_guard_channel(m1_cfg: Dict[str, Any], owner_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
     ch_id = str(m1_cfg.get("guard_channel_id") or m1_cfg.get("default_channel_id") or "")
     if ch_id:
         ch = channel_repo.get_by_id_with_secret(ch_id)
-        if ch and ch.get("enabled"):
+        if ch and ch.get("enabled") and (not ch.get("owner_id") or ch.get("owner_id") == owner_id or not owner_id):
             return ch
-    enabled = channel_repo.list_enabled_with_secrets()
+    enabled = channel_repo.list_enabled_with_secrets(owner_id=owner_id)
     return enabled[0] if enabled else None
 
 
@@ -260,7 +260,7 @@ async def proxy_chat_completions(
     # ========== 1. [入向] M1 Prompt 注入检测 ==========
     if m1_binding.get("enabled", True):
         t0 = time.perf_counter()
-        guard_channel = _resolve_guard_channel(m1_cfg)
+        guard_channel = _resolve_guard_channel(m1_cfg, owner_id=app_obj.get("owner_id") or None)
         prompt_res = await scan_prompt_input(prompt_text, prompt_rules, m1_cfg, channel=guard_channel)
         m1_latency = max(1, int((time.perf_counter() - t0) * 1000))
         prompt_res["latency_ms"] = m1_latency

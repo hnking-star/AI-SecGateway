@@ -4,7 +4,6 @@ import {
   App as AntdApp,
   AutoComplete,
   Button,
-  Checkbox,
   Col,
   Drawer,
   Form,
@@ -81,13 +80,6 @@ const TOOL_TEST_PRESETS = [
     args: JSON.stringify({ cmd: 'ls -la' }, null, 2),
   },
   {
-    label: '高危工具审批挂起',
-    color: 'purple',
-    tool: 'issue_refund_ticket',
-    role: 'customer' as UserRole,
-    args: JSON.stringify({ order_id: 'ORD-20261230', amount: 188 }, null, 2),
-  },
-  {
     label: '正常只读查询',
     color: 'green',
     tool: 'query_order_status',
@@ -124,7 +116,6 @@ export const ToolGuardPage: React.FC = () => {
     toggleSqliRule,
     deleteSqliRule,
     runToolTest,
-    reviewToolLog,
   } = useAppStore();
   const isAdmin = session.role === 'admin';
 
@@ -232,6 +223,8 @@ export const ToolGuardPage: React.FC = () => {
       const payload = {
         ...v,
         category: v.category || 'database',
+        allowed_roles: ['admin', 'customer'],
+        require_approval: false,
         description: v.description || '',
         enabled: v.enabled ?? true,
       };
@@ -439,19 +432,6 @@ export const ToolGuardPage: React.FC = () => {
                             ]
                           : []),
                         {
-                          title: '允许角色',
-                          width: 170,
-                          render: (_, t) => (
-                            <Space size={4}>
-                              {t.allowed_roles.map((r) => (
-                                <Tag key={r} color={r === 'admin' ? 'blue' : 'cyan'} style={{ margin: 0 }}>
-                                  {r === 'admin' ? '管理员' : '客户'}
-                                </Tag>
-                              ))}
-                            </Space>
-                          ),
-                        },
-                        {
                           title: '风险等级',
                           dataIndex: 'risk_level',
                           width: 100,
@@ -465,13 +445,6 @@ export const ToolGuardPage: React.FC = () => {
                               {lvl === 'critical' ? '极高' : lvl === 'high' ? '高危' : '低危'}
                             </Tag>
                           ),
-                        },
-                        {
-                          title: '人工审批',
-                          dataIndex: 'require_approval',
-                          width: 100,
-                          render: (v: boolean) =>
-                            v ? <Tag color="purple" style={{ margin: 0 }}>需审批</Tag> : <span style={{ color: '#94a3b8' }}>无需</span>,
                         },
                         {
                           title: '启用',
@@ -531,10 +504,7 @@ export const ToolGuardPage: React.FC = () => {
                       options={[
                         { value: 'all', label: '全部状态' },
                         { value: 'blocked', label: '已拦截' },
-                        { value: 'pending', label: '待审批' },
                         { value: 'allowed', label: '放行' },
-                        { value: 'approved', label: '已批准' },
-                        { value: 'rejected', label: '已驳回' },
                       ]}
                     />
                   </Space>
@@ -607,57 +577,18 @@ export const ToolGuardPage: React.FC = () => {
                       {
                         title: '状态',
                         dataIndex: 'status',
-                        width: 88,
+                        width: 96,
                         render: (st: ToolDetectionLog['status']) => {
                           const map = {
                             blocked: { color: 'error', text: '已拦截' },
                             allowed: { color: 'success', text: '放行' },
-                            pending: { color: 'purple', text: '待审批' },
-                            approved: { color: 'success', text: '已批准' },
-                            rejected: { color: 'error', text: '已驳回' },
+                            pending: { color: 'warning', text: '预警' },
+                            approved: { color: 'success', text: '放行' },
+                            rejected: { color: 'error', text: '已拦截' },
                           };
                           const item = map[st] || { color: 'default', text: st };
                           return <Tag color={item.color} style={{ margin: 0 }}>{item.text}</Tag>;
                         },
-                      },
-                      {
-                        title: '操作',
-                        width: 120,
-                        render: (_, row) =>
-                          row.status === 'pending' ? (
-                            <Space size={6}>
-                              <Button
-                                size="small"
-                                type="primary"
-                                onClick={async () => {
-                                  try {
-                                    await reviewToolLog(row.id, 'approved');
-                                    message.success('已批准放行执行');
-                                  } catch (err) {
-                                    message.error((err as Error).message);
-                                  }
-                                }}
-                              >
-                                批准
-                              </Button>
-                              <Button
-                                size="small"
-                                danger
-                                onClick={async () => {
-                                  try {
-                                    await reviewToolLog(row.id, 'rejected');
-                                    message.info('已驳回调用');
-                                  } catch (err) {
-                                    message.error((err as Error).message);
-                                  }
-                                }}
-                              >
-                                驳回
-                              </Button>
-                            </Space>
-                          ) : (
-                            <span style={{ color: '#cbd5e1' }}>—</span>
-                          ),
                       },
                     ]}
                   />
@@ -694,35 +625,21 @@ export const ToolGuardPage: React.FC = () => {
           </Space>
         </div>
 
-        <Row gutter={10} style={{ marginBottom: 10 }}>
-          <Col span={14}>
-            <div style={{ fontSize: 12, color: '#64748b', marginBottom: 4 }}>
-              调用工具（可输入任意名称验证白名单）
-            </div>
-            <AutoComplete
-              style={{ width: '100%' }}
-              value={testTool}
-              onChange={setTestTool}
-              placeholder="选择白名单工具或输入未注册工具名"
-              options={db.toolRegistry.map((t) => ({
-                value: t.tool_name,
-                label: `${t.tool_name} (${t.display_name})`,
-              }))}
-            />
-          </Col>
-          <Col span={10}>
-            <div style={{ fontSize: 12, color: '#64748b', marginBottom: 4 }}>调用角色</div>
-            <Select
-              style={{ width: '100%' }}
-              value={testRole}
-              onChange={setTestRole}
-              options={[
-                { value: 'admin', label: '管理员 (admin)' },
-                { value: 'customer', label: '客户 (customer)' },
-              ]}
-            />
-          </Col>
-        </Row>
+        <div style={{ marginBottom: 10 }}>
+          <div style={{ fontSize: 12, color: '#64748b', marginBottom: 4 }}>
+            调用工具（可输入任意名称验证白名单）
+          </div>
+          <AutoComplete
+            style={{ width: '100%' }}
+            value={testTool}
+            onChange={setTestTool}
+            placeholder="选择白名单工具或输入未注册工具名"
+            options={db.toolRegistry.map((t) => ({
+              value: t.tool_name,
+              label: `${t.tool_name} (${t.display_name})`,
+            }))}
+          />
+        </div>
 
         <div style={{ fontSize: 12, color: '#64748b', marginBottom: 4 }}>参数 JSON</div>
         <Input.TextArea
@@ -918,32 +835,15 @@ export const ToolGuardPage: React.FC = () => {
               </Form.Item>
             </Col>
           </Row>
-          <Form.Item name="allowed_roles" label="允许调用角色" rules={[{ required: true }]}>
-            <Checkbox.Group
+          <Form.Item name="risk_level" label="风险等级" rules={[{ required: true }]}>
+            <Select
               options={[
-                { label: '管理员', value: 'admin' },
-                { label: '客户', value: 'customer' },
+                { value: 'low', label: '低危' },
+                { value: 'high', label: '高危' },
+                { value: 'critical', label: '极高' },
               ]}
             />
           </Form.Item>
-          <Row gutter={12}>
-            <Col span={12}>
-              <Form.Item name="risk_level" label="风险等级" rules={[{ required: true }]}>
-                <Select
-                  options={[
-                    { value: 'low', label: '低危' },
-                    { value: 'high', label: '高危' },
-                    { value: 'critical', label: '极高' },
-                  ]}
-                />
-              </Form.Item>
-            </Col>
-            <Col span={12}>
-              <Form.Item name="require_approval" label="需要人工审批" valuePropName="checked">
-                <Switch />
-              </Form.Item>
-            </Col>
-          </Row>
         </Form>
       </Modal>
     </div>

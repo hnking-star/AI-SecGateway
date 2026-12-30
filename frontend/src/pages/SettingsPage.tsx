@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Navigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import {
   App as AntdApp,
   Button,
@@ -48,7 +48,10 @@ export const SettingsPage: React.FC = () => {
     deleteUser,
   } = useAppStore();
 
-  const [activeTab, setActiveTab] = useState<string>(searchParams.get('tab') || 'models');
+  const isAdmin = session.role === 'admin';
+  const [activeTab, setActiveTab] = useState<string>(
+    isAdmin ? searchParams.get('tab') || 'models' : 'models'
+  );
   const [testingId, setTestingId] = useState<string | null>(null);
 
   const [channelModalOpen, setChannelModalOpen] = useState(false);
@@ -61,9 +64,7 @@ export const SettingsPage: React.FC = () => {
   const [savingUser, setSavingUser] = useState(false);
   const [userForm] = Form.useForm();
 
-  if (session.role !== 'admin') {
-    return <Navigate to="/apps" replace />;
-  }
+  const canManageChannel = (ch: GuardChannel) => isAdmin || (!ch.is_global && ch.owner_id === session.id);
 
   const openChannelModal = (ch?: GuardChannel) => {
     setEditingChannel(ch || null);
@@ -175,20 +176,22 @@ export const SettingsPage: React.FC = () => {
           gap: 12,
         }}
       >
-        <h1 style={{ margin: 0, fontSize: 20, fontWeight: 750, color: '#0f172a' }}>系统设置</h1>
+        <h1 style={{ margin: 0, fontSize: 20, fontWeight: 750, color: '#0f172a' }}>
+          {isAdmin ? '系统设置' : '模型配置'}
+        </h1>
 
         <Button
           type="primary"
           icon={<PlusOutlined />}
-          onClick={() => (activeTab === 'models' ? openChannelModal() : openUserModal())}
+          onClick={() => (activeTab === 'models' || !isAdmin ? openChannelModal() : openUserModal())}
         >
-          {activeTab === 'models' ? '新增检测模型' : '新建账号'}
+          {activeTab === 'models' || !isAdmin ? '新增检测模型' : '新建账号'}
         </Button>
       </div>
 
       <div className="asg-card" style={{ padding: '6px 22px 20px' }}>
         <Tabs
-          activeKey={activeTab}
+          activeKey={isAdmin ? activeTab : 'models'}
           onChange={(k) => {
             setActiveTab(k);
             setSearchParams({ tab: k });
@@ -196,7 +199,7 @@ export const SettingsPage: React.FC = () => {
           items={[
             {
               key: 'models',
-              label: `三方检测模型配置 (${db.guardChannels.length})`,
+              label: `${isAdmin ? '三方检测模型配置' : '检测模型配置'} (${db.guardChannels.length})`,
               children: (
                 <Table
                   rowKey="id"
@@ -211,22 +214,41 @@ export const SettingsPage: React.FC = () => {
                           <Tag color={ch.priority === 1 ? 'blue' : 'default'} style={{ margin: 0, fontWeight: 700 }}>
                             P{ch.priority}
                           </Tag>
-                          <Button
-                            size="small"
-                            type="text"
-                            disabled={idx === 0}
-                            icon={<ArrowUpOutlined />}
-                            onClick={() => moveGuardChannelPriority(ch.id, 'up')}
-                          />
-                          <Button
-                            size="small"
-                            type="text"
-                            disabled={idx === db.guardChannels.length - 1}
-                            icon={<ArrowDownOutlined />}
-                            onClick={() => moveGuardChannelPriority(ch.id, 'down')}
-                          />
+                          {canManageChannel(ch) && (
+                            <>
+                              <Button
+                                size="small"
+                                type="text"
+                                disabled={idx === 0 || !canManageChannel(db.guardChannels[idx - 1])}
+                                icon={<ArrowUpOutlined />}
+                                onClick={() => moveGuardChannelPriority(ch.id, 'up')}
+                              />
+                              <Button
+                                size="small"
+                                type="text"
+                                disabled={
+                                  idx === db.guardChannels.length - 1 ||
+                                  !canManageChannel(db.guardChannels[idx + 1])
+                                }
+                                icon={<ArrowDownOutlined />}
+                                onClick={() => moveGuardChannelPriority(ch.id, 'down')}
+                              />
+                            </>
+                          )}
                         </Space>
                       ),
+                    },
+                    {
+                      title: '归属',
+                      width: 115,
+                      render: (_, ch) =>
+                        ch.is_global ? (
+                          <Tag color="default" style={{ margin: 0 }}>平台默认</Tag>
+                        ) : (
+                          <Tag color="geekblue" style={{ margin: 0 }}>
+                            {isAdmin ? ch.owner || ch.owner_username : '我的模型'}
+                          </Tag>
+                        ),
                     },
                     {
                       title: '渠道名称',
@@ -281,6 +303,7 @@ export const SettingsPage: React.FC = () => {
                         <Switch
                           size="small"
                           checked={ch.enabled}
+                          disabled={!canManageChannel(ch)}
                           onChange={async () => {
                             try {
                               await toggleGuardChannel(ch.id);
@@ -304,25 +327,29 @@ export const SettingsPage: React.FC = () => {
                           >
                             测试
                           </Button>
-                          <Button
-                            size="small"
-                            type="text"
-                            icon={<EditOutlined />}
-                            onClick={() => openChannelModal(ch)}
-                          />
-                          <Popconfirm
-                            title={`确认删除渠道「${ch.name}」？`}
-                            onConfirm={async () => {
-                              try {
-                                await deleteGuardChannel(ch.id);
-                                message.success('已删除渠道');
-                              } catch (err) {
-                                message.error((err as Error).message);
-                              }
-                            }}
-                          >
-                            <Button size="small" type="text" danger icon={<DeleteOutlined />} />
-                          </Popconfirm>
+                          {canManageChannel(ch) && (
+                            <>
+                              <Button
+                                size="small"
+                                type="text"
+                                icon={<EditOutlined />}
+                                onClick={() => openChannelModal(ch)}
+                              />
+                              <Popconfirm
+                                title={`确认删除渠道「${ch.name}」？`}
+                                onConfirm={async () => {
+                                  try {
+                                    await deleteGuardChannel(ch.id);
+                                    message.success('已删除渠道');
+                                  } catch (err) {
+                                    message.error((err as Error).message);
+                                  }
+                                }}
+                              >
+                                <Button size="small" type="text" danger icon={<DeleteOutlined />} />
+                              </Popconfirm>
+                            </>
+                          )}
                         </Space>
                       ),
                     },
@@ -330,9 +357,11 @@ export const SettingsPage: React.FC = () => {
                 />
               ),
             },
-            {
-              key: 'users',
-              label: `账号角色管理 (${db.users.length})`,
+            ...(isAdmin
+              ? [
+                  {
+                    key: 'users',
+                    label: `账号角色管理 (${db.users.length})`,
               children: (
                 <Table
                   rowKey="id"
@@ -415,6 +444,8 @@ export const SettingsPage: React.FC = () => {
                 />
               ),
             },
+          ]
+        : []),
           ]}
         />
       </div>
@@ -468,11 +499,13 @@ export const SettingsPage: React.FC = () => {
               </Form.Item>
             </Col>
           </Row>
-          {!editingChannel && (
-            <Form.Item name="api_key" label="API Key" rules={[{ required: true }]}>
-              <Input.Password placeholder="sk-..." />
-            </Form.Item>
-          )}
+          <Form.Item
+            name="api_key"
+            label={editingChannel ? '更新 API Key（留空保持不变）' : 'API Key'}
+            rules={editingChannel ? [] : [{ required: true }]}
+          >
+            <Input.Password placeholder={editingChannel ? '留空保持原 Key' : 'sk-...'} />
+          </Form.Item>
         </Form>
       </Modal>
 

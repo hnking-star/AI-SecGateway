@@ -5,10 +5,24 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from core.database import gen_id, get_conn, now_str
 
+_SELECT_JOIN = """
+    SELECT c.*, u.username AS owner_username, u.display_name AS owner_display_name
+    FROM guard_channels c
+    LEFT JOIN users u ON c.owner_id = u.id
+"""
+
 
 def _row_to_channel(row: sqlite3.Row, include_secret: bool = False) -> Dict[str, Any]:
+    keys = row.keys()
+    owner_id = (row["owner_id"] or "") if "owner_id" in keys else ""
+    owner_username = (row["owner_username"] or "") if "owner_username" in keys else ""
+    owner_display = (row["owner_display_name"] or "") if "owner_display_name" in keys else ""
     data = {
         "id": row["id"],
+        "owner_id": owner_id,
+        "owner_username": owner_username,
+        "owner": owner_display or owner_username or "平台默认",
+        "is_global": not bool(owner_id),
         "name": row["name"],
         "provider": row["provider"],
         "base_url": row["base_url"],
@@ -23,30 +37,43 @@ def _row_to_channel(row: sqlite3.Row, include_secret: bool = False) -> Dict[str,
         "description": row["description"],
     }
     if include_secret:
-        data["api_key"] = row["api_key_raw"] if "api_key_raw" in row.keys() else ""
+        data["api_key"] = row["api_key_raw"] if "api_key_raw" in keys else ""
     return data
 
 
 def list_channels(
     provider: str = "",
     enabled: Optional[bool] = None,
+    owner_id: Optional[str] = None,
+    include_global: bool = True,
     page: int = 1,
     page_size: int = 50,
 ) -> Tuple[List[Dict[str, Any]], int]:
     where = "WHERE 1=1"
     params: List[Any] = []
+    if owner_id is not None:
+        if include_global:
+            where += " AND (c.owner_id = ? OR c.owner_id IS NULL)"
+        else:
+            where += " AND c.owner_id = ?"
+        params.append(owner_id)
     if provider and provider != "all":
-        where += " AND provider = ?"
+        where += " AND c.provider = ?"
         params.append(provider)
     if enabled is not None:
-        where += " AND enabled = ?"
+        where += " AND c.enabled = ?"
         params.append(1 if enabled else 0)
 
     offset = max(0, (page - 1) * page_size)
+    order_sql = (
+        "ORDER BY CASE WHEN c.owner_id IS NULL THEN 1 ELSE 0 END ASC, c.priority ASC, c.created_at ASC"
+        if owner_id is not None
+        else "ORDER BY CASE WHEN c.owner_id IS NULL THEN 0 ELSE 1 END ASC, c.priority ASC, c.created_at ASC"
+    )
     with get_conn() as conn:
-        total = conn.execute(f"SELECT COUNT(*) FROM guard_channels {where}", params).fetchone()[0]
+        total = conn.execute(f"SELECT COUNT(*) FROM guard_channels c {where}", params).fetchone()[0]
         rows = conn.execute(
-            f"SELECT * FROM guard_channels {where} ORDER BY priority ASC, created_at ASC LIMIT ? OFFSET ?",
+            f"{_SELECT_JOIN} {where} {order_sql} LIMIT ? OFFSET ?",
             [*params, page_size, offset],
         ).fetchall()
     return [_row_to_channel(r) for r in rows], int(total)
@@ -54,26 +81,42 @@ def list_channels(
 
 def get_by_id(channel_id: str) -> Optional[Dict[str, Any]]:
     with get_conn() as conn:
-        row = conn.execute("SELECT * FROM guard_channels WHERE id = ?", (channel_id,)).fetchone()
+        row = conn.execute(f"{_SELECT_JOIN} WHERE c.id = ?", (channel_id,)).fetchone()
         return _row_to_channel(row) if row else None
 
 
 def get_by_id_with_secret(channel_id: str) -> Optional[Dict[str, Any]]:
     with get_conn() as conn:
-        row = conn.execute("SELECT * FROM guard_channels WHERE id = ?", (channel_id,)).fetchone()
+        row = conn.execute(f"{_SELECT_JOIN} WHERE c.id = ?", (channel_id,)).fetchone()
         return _row_to_channel(row, include_secret=True) if row else None
 
 
-def list_enabled_with_secrets() -> List[Dict[str, Any]]:
+def list_enabled_with_secrets(owner_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """启用渠道列表；传入 owner_id 时优先返回客户私有启用模型，再回落平台默认模型。"""
     with get_conn() as conn:
-        rows = conn.execute(
-            "SELECT * FROM guard_channels WHERE enabled = 1 ORDER BY priority ASC, created_at ASC"
-        ).fetchall()
+        if owner_id:
+            rows = conn.execute(
+                f"""
+                {_SELECT_JOIN}
+                WHERE c.enabled = 1 AND (c.owner_id = ? OR c.owner_id IS NULL)
+                ORDER BY CASE WHEN c.owner_id = ? THEN 0 ELSE 1 END ASC, c.priority ASC, c.created_at ASC
+                """,
+                (owner_id, owner_id),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                f"""
+                {_SELECT_JOIN}
+                WHERE c.enabled = 1 AND c.owner_id IS NULL
+                ORDER BY c.priority ASC, c.created_at ASC
+                """
+            ).fetchall()
     return [_row_to_channel(r, include_secret=True) for r in rows]
 
 
 def create_channel(
     *,
+    owner_id: Optional[str] = None,
     name: str,
     provider: str,
     base_url: str,
@@ -90,11 +133,12 @@ def create_channel(
     with get_conn() as conn:
         conn.execute(
             """
-            INSERT INTO guard_channels (id, name, provider, base_url, api_key_masked, api_key_raw, model_name, priority, timeout_ms, enabled, health_status, last_latency_ms, last_tested_at, description, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'healthy', 130, ?, ?, ?)
+            INSERT INTO guard_channels (id, owner_id, name, provider, base_url, api_key_masked, api_key_raw, model_name, priority, timeout_ms, enabled, health_status, last_latency_ms, last_tested_at, description, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'healthy', 130, ?, ?, ?)
             """,
             (
                 cid,
+                owner_id,
                 name,
                 provider,
                 base_url,
@@ -109,7 +153,7 @@ def create_channel(
                 ts,
             ),
         )
-        row = conn.execute("SELECT * FROM guard_channels WHERE id = ?", (cid,)).fetchone()
+        row = conn.execute(f"{_SELECT_JOIN} WHERE c.id = ?", (cid,)).fetchone()
         return _row_to_channel(row)
 
 
@@ -152,7 +196,7 @@ def update_channel(
                 channel_id,
             ),
         )
-        updated = conn.execute("SELECT * FROM guard_channels WHERE id = ?", (channel_id,)).fetchone()
+        updated = conn.execute(f"{_SELECT_JOIN} WHERE c.id = ?", (channel_id,)).fetchone()
         return _row_to_channel(updated)
 
 
@@ -163,13 +207,21 @@ def set_enabled(channel_id: str, enabled: Optional[bool]) -> Optional[Dict[str, 
             return None
         next_val = (1 if enabled else 0) if enabled is not None else (0 if row["enabled"] else 1)
         conn.execute("UPDATE guard_channels SET enabled = ? WHERE id = ?", (next_val, channel_id))
-        updated = conn.execute("SELECT * FROM guard_channels WHERE id = ?", (channel_id,)).fetchone()
+        updated = conn.execute(f"{_SELECT_JOIN} WHERE c.id = ?", (channel_id,)).fetchone()
         return _row_to_channel(updated)
 
 
-def swap_priority(channel_id: str, direction: str) -> List[Dict[str, Any]]:
+def swap_priority(channel_id: str, direction: str, scope_owner_id: Optional[str] = None) -> List[Dict[str, Any]]:
     with get_conn() as conn:
-        rows = conn.execute("SELECT * FROM guard_channels ORDER BY priority ASC, created_at ASC").fetchall()
+        if scope_owner_id:
+            rows = conn.execute(
+                "SELECT * FROM guard_channels WHERE owner_id = ? ORDER BY priority ASC, created_at ASC",
+                (scope_owner_id,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM guard_channels WHERE owner_id IS NULL ORDER BY priority ASC, created_at ASC"
+            ).fetchall()
         idx = next((i for i, r in enumerate(rows) if r["id"] == channel_id), -1)
         swap_idx = idx - 1 if direction == "up" else idx + 1
         if idx >= 0 and 0 <= swap_idx < len(rows):
@@ -178,7 +230,15 @@ def swap_priority(channel_id: str, direction: str) -> List[Dict[str, Any]]:
                 p1, p2 = idx + 1, swap_idx + 1
             conn.execute("UPDATE guard_channels SET priority = ? WHERE id = ?", (p2, rows[idx]["id"]))
             conn.execute("UPDATE guard_channels SET priority = ? WHERE id = ?", (p1, rows[swap_idx]["id"]))
-        final_rows = conn.execute("SELECT * FROM guard_channels ORDER BY priority ASC, created_at ASC").fetchall()
+        if scope_owner_id:
+            final_rows = conn.execute(
+                f"{_SELECT_JOIN} WHERE c.owner_id = ? OR c.owner_id IS NULL ORDER BY CASE WHEN c.owner_id IS NULL THEN 1 ELSE 0 END ASC, c.priority ASC, c.created_at ASC",
+                (scope_owner_id,),
+            ).fetchall()
+        else:
+            final_rows = conn.execute(
+                f"{_SELECT_JOIN} ORDER BY CASE WHEN c.owner_id IS NULL THEN 0 ELSE 1 END ASC, c.priority ASC, c.created_at ASC"
+            ).fetchall()
         return [_row_to_channel(r) for r in final_rows]
 
 
@@ -192,7 +252,7 @@ def record_probe(channel_id: str, latency_ms: int) -> Optional[Dict[str, Any]]:
             "UPDATE guard_channels SET health_status = 'healthy', last_latency_ms = ?, last_tested_at = ? WHERE id = ?",
             (latency_ms, ts, channel_id),
         )
-        updated = conn.execute("SELECT * FROM guard_channels WHERE id = ?", (channel_id,)).fetchone()
+        updated = conn.execute(f"{_SELECT_JOIN} WHERE c.id = ?", (channel_id,)).fetchone()
         return _row_to_channel(updated)
 
 

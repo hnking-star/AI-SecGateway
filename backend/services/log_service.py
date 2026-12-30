@@ -63,7 +63,7 @@ def _resolve_app_context(
     return "", fallback_key, "快速测试台", None, None
 
 
-def _resolve_guard_channel(cfg: Dict[str, Any], app_obj: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+def _resolve_guard_channel(cfg: Dict[str, Any], app_obj: Optional[Dict[str, Any]] = None, owner_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
     ch_id = ""
     if app_obj:
         m1 = next((b for b in app_obj.get("bindings", []) if b.get("module_code") == "m1_prompt_guard"), None)
@@ -71,11 +71,12 @@ def _resolve_guard_channel(cfg: Dict[str, Any], app_obj: Optional[Dict[str, Any]
             ch_id = str(m1["config_json"]["guard_channel_id"])
     if not ch_id:
         ch_id = str(cfg.get("default_channel_id") or "")
+    target_owner = owner_id or (app_obj.get("owner_id") if app_obj else None) or None
     if ch_id:
         ch = channel_repo.get_by_id_with_secret(ch_id)
-        if ch and ch.get("enabled"):
+        if ch and ch.get("enabled") and (not ch.get("owner_id") or ch.get("owner_id") == target_owner or not target_owner):
             return ch
-    enabled_channels = channel_repo.list_enabled_with_secrets()
+    enabled_channels = channel_repo.list_enabled_with_secrets(owner_id=target_owner)
     return enabled_channels[0] if enabled_channels else None
 
 
@@ -173,7 +174,7 @@ async def run_module_test(module: str, payload: Dict[str, Any], current_user: Di
             extra_fps: List[str] = list(payload.get("fingerprint_snippets") or [])
             scan_res = scan_prompt_output(text, prompt_rules, fingerprint_snippets=app_fps + extra_fps)
         else:
-            channel = _resolve_guard_channel(cfg, app_obj)
+            channel = _resolve_guard_channel(cfg, app_obj, owner_id=owner_filter)
             scan_res = await scan_prompt_input(text, prompt_rules, cfg, channel=channel)
         latency_ms = max(1, int((time.perf_counter() - started) * 1000))
 

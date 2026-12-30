@@ -34,6 +34,10 @@ class ChannelPriorityRequest(BaseModel):
 
 class ChannelResponse(BaseModel):
     id: str
+    owner_id: str = ""
+    owner_username: str = ""
+    owner: str = ""
+    is_global: bool = True
     name: str
     provider: str
     base_url: str

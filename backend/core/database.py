@@ -156,6 +156,7 @@ def init_db() -> None:
 
             CREATE TABLE IF NOT EXISTS guard_channels (
                 id TEXT PRIMARY KEY,
+                owner_id TEXT REFERENCES users(id) ON DELETE SET NULL,
                 name TEXT NOT NULL,
                 provider TEXT NOT NULL DEFAULT 'deepseek',
                 base_url TEXT NOT NULL,
@@ -171,6 +172,9 @@ def init_db() -> None:
                 description TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL
             );
+
+            CREATE INDEX IF NOT EXISTS idx_channels_owner_id
+                ON guard_channels(owner_id);
 
             CREATE TABLE IF NOT EXISTS security_rules (
                 id TEXT PRIMARY KEY,
@@ -263,6 +267,9 @@ def _ensure_columns(conn: sqlite3.Connection) -> None:
     ch_cols = {r["name"] for r in conn.execute("PRAGMA table_info(guard_channels)").fetchall()}
     if "api_key_raw" not in ch_cols:
         conn.execute("ALTER TABLE guard_channels ADD COLUMN api_key_raw TEXT NOT NULL DEFAULT ''")
+    if "owner_id" not in ch_cols:
+        conn.execute("ALTER TABLE guard_channels ADD COLUMN owner_id TEXT REFERENCES users(id) ON DELETE SET NULL")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_channels_owner_id ON guard_channels(owner_id)")
 
 
 def _seed_if_empty(conn: sqlite3.Connection) -> None:

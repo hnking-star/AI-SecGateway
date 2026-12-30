@@ -369,6 +369,33 @@ llm = ChatOpenAI(
                   }
                 }}
               />
+              <div style={{ fontSize: 13, color: '#475569', marginTop: 10, marginBottom: 6 }}>
+                检测模型
+              </div>
+              <Select
+                style={{ width: '100%' }}
+                disabled={!m1.enabled}
+                value={m1.config_json.guard_channel_id || ''}
+                onChange={async (v) => {
+                  try {
+                    await updateAppModuleBinding(app.id, 'm1_prompt_guard', {
+                      config_json: { guard_channel_id: v },
+                    });
+                    message.success('已切换检测模型');
+                  } catch (err) {
+                    message.error((err as Error).message);
+                  }
+                }}
+                options={[
+                  { value: '', label: '自动（优先使用我的模型）' },
+                  ...db.guardChannels
+                    .filter((ch) => ch.enabled)
+                    .map((ch) => ({
+                      value: ch.id,
+                      label: `${ch.name} (${ch.is_global ? '平台默认' : '自定义'})`,
+                    })),
+                ]}
+              />
             </div>
           </div>
         </Col>
@@ -403,7 +430,7 @@ llm = ChatOpenAI(
             </div>
 
             <div style={{ opacity: m2.enabled ? 1 : 0.45 }}>
-              <div style={{ fontSize: 13, color: '#475569', marginBottom: 8 }}>SQL 防护策略</div>
+              <div style={{ fontSize: 13, color: '#475569', marginBottom: 8 }}>参数防护策略</div>
               <Select
                 style={{ width: '100%' }}
                 disabled={!m2.enabled}
@@ -414,7 +441,7 @@ llm = ChatOpenAI(
                     await updateAppModuleBinding(app.id, 'm2_tool_sqli', {
                       config_json: { strict_readonly_sql: v === 'readonly' },
                     });
-                    message.success('已更新 SQL 防护策略');
+                    message.success('已更新参数防护策略');
                   } catch (err) {
                     message.error((err as Error).message);
                   }

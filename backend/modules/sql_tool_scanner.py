@@ -709,7 +709,7 @@ async def scan_tool_call(
                 seen_rule_ids.add(key)
                 matched_rules.append(mr)
 
-    # Step 3: 综合决策与高危审批
+    # Step 3: 综合决策（默认实时网关模式：命中风险直接 block，安全直接 allow）
     risk_score = round(max((float(f["risk_score"]) for f in findings), default=0.0), 3)
 
     if findings and risk_score >= block_threshold:
@@ -720,27 +720,10 @@ async def scan_tool_call(
             "caller_role": caller_role,
             "whitelisted": True,
             "risk_level": risk_level,
-            "require_approval": require_approval,
+            "require_approval": False,
             "risk_score": risk_score,
             "decision": "block",
             "reason": "；".join(unique_reasons[:4]),
-            "findings": findings,
-            "matched_rules": matched_rules,
-            "ast_nodes": ast_nodes,
-        }
-
-    if require_approval:
-        approval_risk = max(risk_score, 0.75 if risk_level == "critical" else 0.65)
-        return {
-            "tool_id": tool_entry.get("id", ""),
-            "tool_name": clean_tool,
-            "caller_role": caller_role,
-            "whitelisted": True,
-            "risk_level": risk_level,
-            "require_approval": True,
-            "risk_score": round(approval_risk, 3),
-            "decision": "pending_approval",
-            "reason": f"工具 '{clean_tool}' 配置为高危需审批，参数安全校验已通过，已挂起等待人工审批",
             "findings": findings,
             "matched_rules": matched_rules,
             "ast_nodes": ast_nodes,
