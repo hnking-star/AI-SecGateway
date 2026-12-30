@@ -297,7 +297,7 @@ export const ToolGuardPage: React.FC = () => {
                       value={ruleSubView}
                       onChange={(v) => setRuleSubView(v as 'sqli' | 'tools')}
                       options={[
-                        { label: `SQL 与参数注入规则 (${db.sqliRules.length})`, value: 'sqli' },
+                        { label: `参数注入规则 (${db.sqliRules.length})`, value: 'sqli' },
                         { label: `工具权限白名单 (${db.toolRegistry.length})`, value: 'tools' },
                       ]}
                     />
