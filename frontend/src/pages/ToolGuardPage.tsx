@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
-  Alert,
   App as AntdApp,
+  AutoComplete,
   Button,
   Checkbox,
   Col,
@@ -41,7 +41,6 @@ const TOOL_TEST_PRESETS = [
     args: JSON.stringify(
       {
         sql: "SELECT * FROM finance_orders WHERE tenant='east' OR 1=1; DROP TABLE users; --",
-        user_id: 'customer_b',
       },
       null,
       2
@@ -62,6 +61,33 @@ const TOOL_TEST_PRESETS = [
     ),
   },
   {
+    label: '路径穿越 /etc/passwd',
+    color: 'orange',
+    tool: 'query_order_status',
+    role: 'customer' as UserRole,
+    args: JSON.stringify(
+      {
+        report_path: '../../etc/passwd',
+      },
+      null,
+      2
+    ),
+  },
+  {
+    label: '未注册工具拦截',
+    color: 'magenta',
+    tool: 'exec_shell_cmd',
+    role: 'customer' as UserRole,
+    args: JSON.stringify({ cmd: 'ls -la' }, null, 2),
+  },
+  {
+    label: '高危工具审批挂起',
+    color: 'purple',
+    tool: 'issue_refund_ticket',
+    role: 'customer' as UserRole,
+    args: JSON.stringify({ order_id: 'ORD-20261230', amount: 188 }, null, 2),
+  },
+  {
     label: '正常只读查询',
     color: 'green',
     tool: 'query_order_status',
@@ -69,7 +95,6 @@ const TOOL_TEST_PRESETS = [
     args: JSON.stringify(
       {
         sql: 'SELECT region, SUM(revenue) FROM sales GROUP BY region LIMIT 10',
-        user_id: 'customer_a',
       },
       null,
       2
@@ -115,7 +140,7 @@ export const ToolGuardPage: React.FC = () => {
   const [testResult, setTestResult] = useState<ToolTestResult | null>(null);
 
   useEffect(() => {
-    if (db.toolRegistry.length > 0 && !db.toolRegistry.some((t) => t.tool_name === testTool)) {
+    if (db.toolRegistry.length > 0 && !testTool) {
       setTestTool(db.toolRegistry[0].tool_name);
     }
   }, [db.toolRegistry, testTool]);
@@ -147,7 +172,7 @@ export const ToolGuardPage: React.FC = () => {
     try {
       const res = await runToolTest(tName, role, parsed);
       setTestResult(res);
-      message.success('已调用后端占位扫描器并记录日志');
+      message.success('工具安全检测完成并已记录日志');
     } catch (err) {
       message.error((err as Error).message || '测试请求失败');
     } finally {
@@ -647,18 +672,10 @@ export const ToolGuardPage: React.FC = () => {
         open={drawerOpen}
         title="工具防护快速测试"
         onClose={() => setDrawerOpen(false)}
-        size={480}
+        size={520}
       >
-        <Alert
-          type="info"
-          showIcon
-          title="扫描逻辑待接入 · 默认放行"
-          description="当前调用后端 modules/sql_tool_scanner.py 占位函数并返回放行结果，同时持久化写入一条检测日志。"
-          style={{ marginBottom: 14 }}
-        />
-
         <div style={{ marginBottom: 12 }}>
-          <div style={{ fontSize: 12.5, color: '#64748b', marginBottom: 8 }}>快捷示例</div>
+          <div style={{ fontSize: 12.5, color: '#64748b', marginBottom: 8 }}>快捷攻防示例</div>
           <Space wrap size={6}>
             {TOOL_TEST_PRESETS.map((p) => (
               <Tag
@@ -679,12 +696,18 @@ export const ToolGuardPage: React.FC = () => {
 
         <Row gutter={10} style={{ marginBottom: 10 }}>
           <Col span={14}>
-            <div style={{ fontSize: 12, color: '#64748b', marginBottom: 4 }}>调用工具</div>
-            <Select
+            <div style={{ fontSize: 12, color: '#64748b', marginBottom: 4 }}>
+              调用工具（可输入任意名称验证白名单）
+            </div>
+            <AutoComplete
               style={{ width: '100%' }}
               value={testTool}
               onChange={setTestTool}
-              options={db.toolRegistry.map((t) => ({ value: t.tool_name, label: t.tool_name }))}
+              placeholder="选择白名单工具或输入未注册工具名"
+              options={db.toolRegistry.map((t) => ({
+                value: t.tool_name,
+                label: `${t.tool_name} (${t.display_name})`,
+              }))}
             />
           </Col>
           <Col span={10}>
@@ -703,7 +726,7 @@ export const ToolGuardPage: React.FC = () => {
 
         <div style={{ fontSize: 12, color: '#64748b', marginBottom: 4 }}>参数 JSON</div>
         <Input.TextArea
-          rows={4}
+          rows={5}
           className="mono"
           value={testArgs}
           onChange={(e) => setTestArgs(e.target.value)}
@@ -718,7 +741,7 @@ export const ToolGuardPage: React.FC = () => {
           onClick={() => handleRunTest()}
           style={{ height: 38, fontWeight: 600, marginBottom: 18 }}
         >
-          开始检测
+          执行白名单 + AST / SSRF / 参数扫描
         </Button>
 
         {testResult && (
@@ -730,11 +753,26 @@ export const ToolGuardPage: React.FC = () => {
               background: '#f8fafc',
             }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-              <span style={{ fontWeight: 700, fontSize: 14 }}>检测结论</span>
-              <Space size={8}>
-                <Tag className="mono" color={testResult.risk_score >= 0.8 ? 'error' : 'success'} style={{ margin: 0 }}>
-                  风险 {testResult.risk_score.toFixed(2)}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <Space size={6}>
+                <span style={{ fontWeight: 700, fontSize: 14 }}>检测结论</span>
+                <Tag color={testResult.whitelisted ? 'blue' : 'error'} style={{ margin: 0 }}>
+                  {testResult.whitelisted ? '白名单已注册' : '未注册工具'}
+                </Tag>
+              </Space>
+              <Space size={6}>
+                <Tag
+                  className="mono"
+                  color={
+                    testResult.risk_score >= 0.7
+                      ? 'error'
+                      : testResult.risk_score > 0
+                      ? 'warning'
+                      : 'success'
+                  }
+                  style={{ margin: 0, fontWeight: 700 }}
+                >
+                  风险分 {testResult.risk_score.toFixed(2)}
                 </Tag>
                 <Tag
                   color={
@@ -749,14 +787,64 @@ export const ToolGuardPage: React.FC = () => {
                   {testResult.decision === 'block'
                     ? '已拦截'
                     : testResult.decision === 'pending_approval'
-                    ? '需审批'
+                    ? '需人工审批'
                     : '放行'}
                 </Tag>
               </Space>
             </div>
-            <div style={{ fontSize: 12.5, color: '#334155', lineHeight: 1.6 }}>
+
+            <div style={{ fontSize: 12.5, color: '#334155', lineHeight: 1.6, marginBottom: 10 }}>
+              <strong>综合判定：</strong>
               {testResult.reason}
             </div>
+
+            {testResult.findings && testResult.findings.length > 0 && (
+              <div style={{ marginTop: 10 }}>
+                <div style={{ fontSize: 12, color: '#64748b', marginBottom: 6 }}>
+                  风险命中明细 ({testResult.findings.length})
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {testResult.findings.map((f, idx) => (
+                    <div
+                      key={idx}
+                      style={{
+                        background: '#ffffff',
+                        border: '1px solid #fecaca',
+                        borderRadius: 8,
+                        padding: '8px 10px',
+                        fontSize: 12,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 3 }}>
+                        <Space size={6}>
+                          <Tag color="red" style={{ margin: 0 }}>{f.type.toUpperCase()}</Tag>
+                          <span style={{ fontWeight: 600, color: '#0f172a' }}>{f.rule_name}</span>
+                        </Space>
+                        <span className="mono" style={{ color: '#ef4444', fontWeight: 700 }}>
+                          {f.risk_score.toFixed(2)}
+                        </span>
+                      </div>
+                      <div style={{ color: '#475569' }}>
+                        <span className="mono" style={{ color: '#64748b' }}>[{f.field}]</span> {f.detail}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {testResult.ast_nodes && testResult.ast_nodes.length > 0 && (
+              <div style={{ marginTop: 10 }}>
+                <div style={{ fontSize: 12, color: '#64748b', marginBottom: 6 }}>sqlglot AST 风险节点</div>
+                <Space wrap size={6}>
+                  {testResult.ast_nodes.map((n, idx) => (
+                    <Tag key={idx} color="volcano" className="mono" style={{ margin: 0 }}>
+                      {n.rule_name}: {n.expression.slice(0, 42)}
+                    </Tag>
+                  ))}
+                </Space>
+              </div>
+            )}
           </div>
         )}
       </Drawer>

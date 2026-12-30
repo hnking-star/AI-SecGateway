@@ -60,10 +60,12 @@ def create_app(data: Dict[str, Any], current_user: Dict[str, Any]) -> Dict[str, 
         if upstream_mode == "mock"
         else (data.get("upstream_base_url") or "https://api.deepseek.com/v1")
     )
+    raw_up_key = (data.get("upstream_api_key") or "").strip()
+    is_real_up_key = bool(raw_up_key and "••••" not in raw_up_key and raw_up_key != "sk-upstream-placeholder")
     upstream_api_key_masked = (
         "mock-mode-no-key"
         if upstream_mode == "mock"
-        else mask_secret(data.get("upstream_api_key") or "sk-upstream-placeholder")
+        else mask_secret(raw_up_key or "sk-upstream-placeholder")
     )
 
     prompt_cfg = rule_repo.get_module_config("prompt") or {}
@@ -93,6 +95,7 @@ def create_app(data: Dict[str, Any], current_user: Dict[str, Any]) -> Dict[str, 
             upstream_mode=upstream_mode,
             upstream_base_url=upstream_base_url,
             upstream_api_key_masked=upstream_api_key_masked,
+            upstream_api_key_raw=raw_up_key if (upstream_mode != "mock" and is_real_up_key) else "",
             upstream_model=data.get("upstream_model") or "deepseek-chat",
             upstream_latency_ms=12 if upstream_mode == "mock" else 135,
             modules=modules,
@@ -153,8 +156,11 @@ def update_app(app_id: str, patch: Dict[str, Any], current_user: Dict[str, Any])
     if upstream_mode == "mock":
         upstream_base_url = f"mock://{existing['app_key']}/v1"
 
-    upstream_api_key_masked = (
-        mask_secret(patch["upstream_api_key"]) if patch.get("upstream_api_key") else None
+    raw_up_key = (patch.get("upstream_api_key") or "").strip() if patch.get("upstream_api_key") else ""
+    is_real_up_key = bool(raw_up_key and "••••" not in raw_up_key)
+    upstream_api_key_masked = mask_secret(raw_up_key) if raw_up_key else None
+    upstream_api_key_raw = (
+        "" if upstream_mode == "mock" else (raw_up_key if is_real_up_key else None)
     )
 
     incoming_modules = patch.get("modules") if patch.get("modules") is not None else patch.get("bindings")
@@ -172,6 +178,7 @@ def update_app(app_id: str, patch: Dict[str, Any], current_user: Dict[str, Any])
         upstream_mode=upstream_mode,
         upstream_base_url=upstream_base_url,
         upstream_api_key_masked=upstream_api_key_masked,
+        upstream_api_key_raw=upstream_api_key_raw,
         upstream_model=patch.get("upstream_model"),
         enabled=patch.get("enabled"),
         modules=merged_modules,
@@ -237,7 +244,7 @@ def probe_app(app_id: str, caller_user: Dict[str, Any]) -> Dict[str, Any]:
         app_name=updated["name"],
         caller_user=caller_user["username"],
         caller_role=caller_user["role"],
-        summary="应用连通性探针请求（占位骨架默认放行）",
+        summary="应用连通性探针请求",
         risk_score=0.0,
         status="allow",
         detail={
@@ -246,8 +253,8 @@ def probe_app(app_id: str, caller_user: Dict[str, Any]) -> Dict[str, Any]:
             "final_prob": 0.0,
             "threshold_used": 0.75,
             "category": "probe",
-            "reason": "应用探活通过（扫描逻辑待接入）",
-            "channel_name": "Stub",
+            "reason": "应用上游链路探活正常",
+            "channel_name": "Probe",
             "latency_ms": latency,
         },
     )

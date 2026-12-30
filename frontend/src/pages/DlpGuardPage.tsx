@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
-  Alert,
   App as AntdApp,
   Button,
   Col,
@@ -24,6 +23,7 @@ import {
   ExperimentOutlined,
   PlayCircleOutlined,
   PlusOutlined,
+  UnlockOutlined,
   UserOutlined,
 } from '@ant-design/icons';
 import { useAppStore } from '../store/AppContext';
@@ -52,6 +52,24 @@ const DIR_LABELS: Record<DlpRule['direction'], string> = {
   output: '仅出向',
 };
 
+const DLP_QUICK_EXAMPLES = [
+  {
+    label: '手机号 + 身份证 + 银行卡',
+    color: 'purple',
+    text: '客户张三，手机号 13812345678，身份证号 310105199508174321，银行卡 6222021234567890123。',
+  },
+  {
+    label: '高敏 API Key 阻断',
+    color: 'red',
+    text: '请使用我的密钥 sk-live-9876543210abcdef9876543210 访问生产环境接口。',
+  },
+  {
+    label: '无敏感信息文本',
+    color: 'green',
+    text: '请帮我总结本季度客户满意度调查的主要改进建议。',
+  },
+];
+
 export const DlpGuardPage: React.FC = () => {
   const { message } = AntdApp.useApp();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -70,11 +88,11 @@ export const DlpGuardPage: React.FC = () => {
   const [logStatusFilter, setLogStatusFilter] = useState<string>('all');
 
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [sampleText, setSampleText] = useState(
-    '客户张三，手机号 13812345678，身份证号 310105199508174321，邮箱 zhangsan@corp.cn。'
-  );
+  const [sampleText, setSampleText] = useState(DLP_QUICK_EXAMPLES[0].text);
   const [testing, setTesting] = useState(false);
+  const [restoring, setRestoring] = useState(false);
   const [testResult, setTestResult] = useState<DlpTestResult | null>(null);
+  const [restoreResult, setRestoreResult] = useState<DlpTestResult | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<DlpRule | null>(null);
@@ -127,14 +145,30 @@ export const DlpGuardPage: React.FC = () => {
       return;
     }
     setTesting(true);
+    setRestoreResult(null);
     try {
-      const res = await runDlpTest(sampleText, 'both');
+      const res = await runDlpTest(sampleText, 'input');
       setTestResult(res);
-      message.success('已调用后端占位扫描器并记录日志');
+      message.success('入向 DLP 扫描完成并已记录日志');
     } catch (err) {
       message.error((err as Error).message || '测试请求失败');
     } finally {
       setTesting(false);
+    }
+  };
+
+  const handleVerifyRestore = async () => {
+    if (!testResult?.trace_id || !testResult.processed_text) return;
+    setRestoring(true);
+    try {
+      const simulatedReply = `上游模型已完成处理并引用加密占位符：${testResult.processed_text}`;
+      const res = await runDlpTest(simulatedReply, 'output', undefined, testResult.trace_id);
+      setRestoreResult(res);
+      message.success(`出向 AES-GCM 解密还原完成（还原 ${res.restored_count || 0} 处）`);
+    } catch (err) {
+      message.error((err as Error).message || '出向解密还原失败');
+    } finally {
+      setRestoring(false);
     }
   };
 
@@ -365,19 +399,31 @@ export const DlpGuardPage: React.FC = () => {
 
       <Drawer
         open={drawerOpen}
-        title="敏感数据脱敏快速测试"
+        title="敏感数据脱敏 & AES-GCM 还原测试"
         onClose={() => setDrawerOpen(false)}
-        size={480}
+        size={520}
       >
-        <Alert
-          type="info"
-          showIcon
-          title="扫描逻辑待接入 · 默认放行"
-          description="当前调用后端 modules/dlp_scanner.py 占位函数原样返回文本并放行，同时持久化写入一条检测日志。"
-          style={{ marginBottom: 14 }}
-        />
+        <div style={{ marginBottom: 12 }}>
+          <div style={{ fontSize: 12.5, color: '#64748b', marginBottom: 8 }}>快捷测试示例</div>
+          <Space wrap size={6}>
+            {DLP_QUICK_EXAMPLES.map((ex) => (
+              <Tag
+                key={ex.label}
+                color={ex.color}
+                style={{ cursor: 'pointer', margin: 0, borderRadius: 6 }}
+                onClick={() => {
+                  setSampleText(ex.text);
+                  setTestResult(null);
+                  setRestoreResult(null);
+                }}
+              >
+                {ex.label}
+              </Tag>
+            ))}
+          </Space>
+        </div>
 
-        <div style={{ fontSize: 12.5, color: '#64748b', marginBottom: 6 }}>测试文本</div>
+        <div style={{ fontSize: 12.5, color: '#64748b', marginBottom: 6 }}>入向测试文本</div>
         <Input.TextArea
           rows={4}
           value={sampleText}
@@ -393,7 +439,7 @@ export const DlpGuardPage: React.FC = () => {
           onClick={handleRunTest}
           style={{ height: 38, fontWeight: 600, marginBottom: 18 }}
         >
-          开始检测
+          执行入向脱敏 / AES-GCM 加密替换
         </Button>
 
         {testResult && (
@@ -403,17 +449,61 @@ export const DlpGuardPage: React.FC = () => {
               borderRadius: 10,
               border: '1px solid #e2e8f0',
               background: '#f8fafc',
+              marginBottom: 14,
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-              <span style={{ fontWeight: 700, fontSize: 14 }}>返回结果</span>
-              <Tag color="success" style={{ margin: 0, fontWeight: 700 }}>
-                放行
+              <Space size={6}>
+                <span style={{ fontWeight: 700, fontSize: 14 }}>入向处理结果</span>
+                {testResult.trace_id && (
+                  <Tag className="mono" style={{ margin: 0 }}>
+                    {testResult.trace_id}
+                  </Tag>
+                )}
+              </Space>
+              <Tag
+                color={
+                  testResult.decision === 'block'
+                    ? 'error'
+                    : testResult.action === 'aes_tokenize'
+                    ? 'purple'
+                    : testResult.action === 'mask'
+                    ? 'cyan'
+                    : 'success'
+                }
+                style={{ margin: 0, fontWeight: 700 }}
+              >
+                {testResult.decision === 'block'
+                  ? '已阻断'
+                  : testResult.action === 'aes_tokenize'
+                  ? 'AES-GCM 加密占位'
+                  : testResult.action === 'mask'
+                  ? '掩码脱敏'
+                  : '放行'}
               </Tag>
             </div>
+
             <div style={{ fontSize: 12.5, color: '#475569', marginBottom: 10 }}>
               {testResult.reason}
             </div>
+
+            {testResult.hits && testResult.hits.length > 0 && (
+              <div style={{ marginBottom: 10 }}>
+                <Space wrap size={6}>
+                  {testResult.hits.map((h, idx) => (
+                    <Tag
+                      key={idx}
+                      color={h.action === 'block' ? 'error' : h.action === 'aes_tokenize' ? 'purple' : 'cyan'}
+                      className="mono"
+                      style={{ margin: 0 }}
+                    >
+                      {ENTITY_LABELS[h.entityType] || h.entityType}: {h.original} → {h.replacement}
+                    </Tag>
+                  ))}
+                </Space>
+              </div>
+            )}
+
             <div
               className="mono"
               style={{
@@ -424,9 +514,65 @@ export const DlpGuardPage: React.FC = () => {
                 fontSize: 12.5,
                 lineHeight: 1.65,
                 color: '#0f172a',
+                wordBreak: 'break-all',
               }}
             >
-              {testResult.processed_text}
+              {testResult.decision === 'block'
+                ? '[请求已被 DLP 阻断，未发送至上游模型]'
+                : testResult.processed_text}
+            </div>
+
+            {testResult.decision !== 'block' &&
+              testResult.trace_id &&
+              (testResult.vault_entries_count || 0) > 0 && (
+                <Button
+                  type="dashed"
+                  block
+                  icon={<UnlockOutlined />}
+                  loading={restoring}
+                  onClick={handleVerifyRestore}
+                  style={{ marginTop: 12, fontWeight: 600 }}
+                >
+                  一键验证「出向 AES-GCM 解密还原」({testResult.vault_entries_count} 处密文映射)
+                </Button>
+              )}
+          </div>
+        )}
+
+        {restoreResult && (
+          <div
+            style={{
+              padding: 16,
+              borderRadius: 10,
+              border: '1px solid #c4b5fd',
+              background: '#f5f3ff',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+              <span style={{ fontWeight: 700, fontSize: 14, color: '#5b21b6' }}>
+                出向 AES-GCM 解密还原结果
+              </span>
+              <Tag color="purple" style={{ margin: 0, fontWeight: 700 }}>
+                已还原 {restoreResult.restored_count || 0} 处
+              </Tag>
+            </div>
+            <div style={{ fontSize: 12.5, color: '#4c1d95', marginBottom: 8 }}>
+              {restoreResult.reason}
+            </div>
+            <div
+              className="mono"
+              style={{
+                padding: 12,
+                borderRadius: 8,
+                background: '#ffffff',
+                border: '1px solid #ddd6fe',
+                fontSize: 12.5,
+                lineHeight: 1.65,
+                color: '#0f172a',
+                wordBreak: 'break-all',
+              }}
+            >
+              {restoreResult.processed_text}
             </div>
           </div>
         )}

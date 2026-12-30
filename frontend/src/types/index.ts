@@ -91,6 +91,7 @@ export interface PromptRule {
   owner?: string;
   name: string;
   scope: string;
+  direction?: 'input' | 'output' | 'both';
   match_type: 'regex' | 'keyword';
   pattern: string;
   category: 'jailbreak' | 'prompt_leak' | 'indirect_injection' | 'role_play' | 'delimiter_escape';
@@ -104,6 +105,7 @@ export interface PromptRule {
 export interface PromptGlobalConfig {
   warn_threshold: number;
   block_threshold: number;
+  fast_block_threshold?: number;
   fast_block_local_score?: number;
   local_weight?: number;
   llm_weight?: number;
@@ -114,13 +116,21 @@ export interface PromptGlobalConfig {
 }
 
 export interface PromptTestResult {
+  direction?: 'input' | 'output';
   local_score: number;
   llm_prob: number;
   final_prob: number;
   decision: 'allow' | 'warn' | 'block';
   category: string;
   reason: string;
-  matched_rules: { id?: string; name: string; weight?: number }[];
+  matched_rules: { id?: string; name: string; weight?: number; matched_text?: string }[];
+  matched_fingerprints?: string[];
+  llm_called?: boolean;
+  short_circuited?: boolean;
+  degraded?: boolean;
+  degrade_reason?: string;
+  channel_name?: string;
+  safe_reply?: string;
   latency_ms?: number;
   stub?: boolean;
 }
@@ -201,10 +211,23 @@ export interface SqliToolRule {
   updated_at?: string;
 }
 
+export interface ToolFinding {
+  type: string;
+  rule_name: string;
+  field: string;
+  risk_score: number;
+  detail: string;
+}
+
 export interface ToolTestResult {
+  tool_name?: string;
+  whitelisted?: boolean;
+  risk_level?: string;
+  require_approval?: boolean;
   risk_score: number;
   decision: 'allow' | 'pending_approval' | 'block';
   reason: string;
+  findings?: ToolFinding[];
   matched_rules: { id?: string; name: string }[];
   ast_nodes: { rule_name: string; expression: string }[];
   latency_ms?: number;
@@ -228,10 +251,28 @@ export interface DlpRule {
 }
 
 export interface DlpTestResult {
+  direction?: string;
+  trace_id?: string;
   processed_text: string;
   decision: string;
   action: string;
-  hits: { entityType: string; original: string; replacement: string }[];
+  hits: {
+    rule_name?: string;
+    entity_type?: string;
+    entityType: string;
+    action?: string;
+    original: string;
+    replacement: string;
+    placeholder?: string;
+  }[];
+  vault_entries_count?: number;
+  restored_count?: number;
+  restored_items?: {
+    placeholder: string;
+    entity_type: string;
+    occurrences: number;
+    restored_preview: string;
+  }[];
   reason: string;
   latency_ms?: number;
   stub?: boolean;

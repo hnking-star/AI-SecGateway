@@ -1,7 +1,1 @@
-"""AI-SecGateway 三大安全模块占位入口。"""
-
-from .dlp_scanner import scan_dlp
-from .prompt_scanner import scan_prompt
-from .sql_tool_scanner import scan_tool_call
-
-__all__ = ["scan_prompt", "scan_tool_call", "scan_dlp"]
+"""AI-SecGateway 三大核心安全检测引擎包（纯检测模块，无 Web 框架依赖，可独立单测）。"""

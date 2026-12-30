@@ -164,3 +164,13 @@ def delete_tool(tool_id: str) -> bool:
     with get_conn() as conn:
         cur = conn.execute("DELETE FROM tool_whitelist WHERE id = ?", (tool_id,))
         return cur.rowcount > 0
+
+
+def increment_call_count(tool_id: str) -> None:
+    if not tool_id:
+        return
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE tool_whitelist SET call_count_24h = call_count_24h + 1 WHERE id = ?",
+            (tool_id,),
+        )

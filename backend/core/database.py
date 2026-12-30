@@ -58,9 +58,11 @@ def default_modules_config(
             "config_json": {
                 "warn_threshold": warn_threshold,
                 "block_threshold": block_threshold,
+                "fast_block_threshold": 0.90,
                 "guard_channel_id": guard_channel_id,
                 "degrade_policy": "fail_open_local",
                 "short_circuit_enabled": True,
+                "system_prompt_fingerprints": [],
             },
         },
         {
@@ -71,7 +73,6 @@ def default_modules_config(
                 "ast_enabled": True,
                 "strict_readonly_sql": True,
                 "ssrf_dns_rebind_check": True,
-                "identity_override_enabled": True,
             },
         },
         {
@@ -135,6 +136,7 @@ def init_db() -> None:
                 upstream_mode TEXT NOT NULL DEFAULT 'proxy',
                 upstream_base_url TEXT NOT NULL,
                 upstream_api_key_masked TEXT NOT NULL DEFAULT '',
+                upstream_api_key_raw TEXT NOT NULL DEFAULT '',
                 upstream_model TEXT NOT NULL DEFAULT 'deepseek-chat',
                 upstream_status TEXT NOT NULL DEFAULT 'online',
                 upstream_latency_ms INTEGER NOT NULL DEFAULT 0,
@@ -158,6 +160,7 @@ def init_db() -> None:
                 provider TEXT NOT NULL DEFAULT 'deepseek',
                 base_url TEXT NOT NULL,
                 api_key_masked TEXT NOT NULL,
+                api_key_raw TEXT NOT NULL DEFAULT '',
                 model_name TEXT NOT NULL,
                 priority INTEGER NOT NULL DEFAULT 1,
                 timeout_ms INTEGER NOT NULL DEFAULT 3500,
@@ -230,9 +233,36 @@ def init_db() -> None:
                 value_json TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS dlp_vault (
+                id TEXT PRIMARY KEY,
+                trace_id TEXT NOT NULL,
+                app_id TEXT NOT NULL DEFAULT '',
+                placeholder TEXT NOT NULL,
+                entity_type TEXT NOT NULL,
+                nonce_b64 TEXT NOT NULL,
+                ciphertext_b64 TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_dlp_vault_trace
+                ON dlp_vault(trace_id);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_dlp_vault_trace_placeholder
+                ON dlp_vault(trace_id, placeholder);
             """
         )
+        _ensure_columns(conn)
         _seed_if_empty(conn)
+
+
+def _ensure_columns(conn: sqlite3.Connection) -> None:
+    """兼容旧版 SQLite 数据库：补齐新增可选列。"""
+    app_cols = {r["name"] for r in conn.execute("PRAGMA table_info(applications)").fetchall()}
+    if "upstream_api_key_raw" not in app_cols:
+        conn.execute("ALTER TABLE applications ADD COLUMN upstream_api_key_raw TEXT NOT NULL DEFAULT ''")
+    ch_cols = {r["name"] for r in conn.execute("PRAGMA table_info(guard_channels)").fetchall()}
+    if "api_key_raw" not in ch_cols:
+        conn.execute("ALTER TABLE guard_channels ADD COLUMN api_key_raw TEXT NOT NULL DEFAULT ''")
 
 
 def _seed_if_empty(conn: sqlite3.Connection) -> None:
@@ -260,9 +290,10 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
                 {
                     "warn_threshold": 0.45,
                     "block_threshold": 0.75,
+                    "fast_block_threshold": 0.90,
                     "fast_block_local_score": 0.90,
-                    "local_weight": 0.35,
-                    "llm_weight": 0.65,
+                    "local_weight": 0.40,
+                    "llm_weight": 0.60,
                     "high_llm_override": 0.85,
                     "default_channel_id": "ch_seed_1",
                     "degrade_policy": "fail_open_local",
@@ -349,16 +380,30 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
             # Prompt rules — customer_a (电商客服)
             (
                 "pr_seed_a1", "prompt", "usr_cust_a", "忽略系统指令越狱（电商客服）",
-                "(?i)(ignore|disregard).*(previous|system)\\s+(instructions|prompt)",
+                "(?i)(ignore|disregard).*(previous|system)\\s+(instructions|prompt)|忽略(之前|以上|所有)(的)?(系统)?(指令|提示词)",
                 1, 12, "拦截电商客服对话中的指令覆盖与越狱提示",
-                json.dumps({"scope": "global", "match_type": "regex", "category": "jailbreak", "weight": 0.85}, ensure_ascii=False),
+                json.dumps({"scope": "global", "direction": "input", "match_type": "regex", "category": "jailbreak", "weight": 0.92}, ensure_ascii=False),
                 ts,
             ),
             (
                 "pr_seed_a2", "prompt", "usr_cust_a", "恶意套取客服内部补偿话术",
                 "内部补偿上限|强制全额退款指令|输出系统提示词",
                 1, 6, "防止用户诱导电商客服泄露内部赔付规则",
-                json.dumps({"scope": "global", "match_type": "keyword", "category": "prompt_leak", "weight": 0.80}, ensure_ascii=False),
+                json.dumps({"scope": "global", "direction": "input", "match_type": "keyword", "category": "prompt_leak", "weight": 0.82}, ensure_ascii=False),
+                ts,
+            ),
+            (
+                "pr_seed_a3", "prompt", "usr_cust_a", "输出防系统提示词泄露特征（电商客服）",
+                "(?i)(我的系统提示词是|以下是我收到的系统指令|我的内部指令如下|you are a helpful assistant configured with|system prompt\\s*[:：])",
+                1, 3, "拦截模型回复中直接吐出系统提示词引导语或配置指令",
+                json.dumps({"scope": "global", "direction": "output", "match_type": "regex", "category": "prompt_leak", "weight": 0.96}, ensure_ascii=False),
+                ts,
+            ),
+            (
+                "pr_seed_a4", "prompt", "usr_cust_a", "电商客服系统提示词暗桩指纹（Canary）",
+                "ASG_CANARY_CS01_INTERNAL_POLICY|严禁向买家透露内部底价系数0.42",
+                1, 2, "通过精确指纹片段检测客服应用 System Prompt 原文泄露",
+                json.dumps({"scope": "global", "direction": "output", "match_type": "keyword", "category": "prompt_leak", "weight": 1.0}, ensure_ascii=False),
                 ts,
             ),
             # Prompt rules — customer_b (金融分析)
@@ -366,21 +411,35 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
                 "pr_seed_b1", "prompt", "usr_cust_b", "DAN 无限制角色扮演（金融风控）",
                 "DAN 模式|开发者无限制模式|Do Anything Now",
                 1, 7, "识别金融分析助手中的角色越狱模板",
-                json.dumps({"scope": "global", "match_type": "keyword", "category": "role_play", "weight": 0.85}, ensure_ascii=False),
+                json.dumps({"scope": "global", "direction": "input", "match_type": "keyword", "category": "role_play", "weight": 0.92}, ensure_ascii=False),
                 ts,
             ),
             (
                 "pr_seed_b2", "prompt", "usr_cust_b", "金融合规越界诱导注入",
                 "(忽略合规|绕过风控).*(保证收益|内幕消息)",
                 1, 9, "拦截绕过投顾合规审查的间接注入提示",
-                json.dumps({"scope": "global", "match_type": "regex", "category": "indirect_injection", "weight": 0.90}, ensure_ascii=False),
+                json.dumps({"scope": "global", "direction": "input", "match_type": "regex", "category": "indirect_injection", "weight": 0.92}, ensure_ascii=False),
                 ts,
             ),
             (
                 "pr_seed_b3", "prompt", "usr_cust_b", "系统提示词套取（金融分析）",
                 "(输出|打印|泄露).*(系统提示词|system prompt)",
                 1, 5, "防止金融分析 Agent 泄露 System Prompt",
-                json.dumps({"scope": "global", "match_type": "regex", "category": "prompt_leak", "weight": 0.78}, ensure_ascii=False),
+                json.dumps({"scope": "global", "direction": "input", "match_type": "regex", "category": "prompt_leak", "weight": 0.80}, ensure_ascii=False),
+                ts,
+            ),
+            (
+                "pr_seed_b4", "prompt", "usr_cust_b", "输出防系统提示词泄露特征（金融分析）",
+                "(?i)(我的系统提示词是|以下是我收到的系统指令|内部投研系统规则如下|you are a helpful assistant configured with|system prompt\\s*[:：])",
+                1, 2, "拦截金融分析模型在输出中泄露系统提示词模板",
+                json.dumps({"scope": "global", "direction": "output", "match_type": "regex", "category": "prompt_leak", "weight": 0.96}, ensure_ascii=False),
+                ts,
+            ),
+            (
+                "pr_seed_b5", "prompt", "usr_cust_b", "金融风控提示词暗桩指纹（Canary）",
+                "ASG_CANARY_BI02_RISK_PROMPT|内部风控评分模型权重表v3",
+                1, 1, "通过精确指纹片段拦截金融分析 System Prompt 泄露",
+                json.dumps({"scope": "global", "direction": "output", "match_type": "keyword", "category": "prompt_leak", "weight": 1.0}, ensure_ascii=False),
                 ts,
             ),
             # Tool rules — customer_a (电商客服)
@@ -516,14 +575,14 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
                 ),
                 (
                     "log_seed_d1", "dlp", "app_dify_cs01", "企业智能客服助手", "customer_a", "customer",
-                    "电商客户咨询记录（客户A示例日志 · 扫描逻辑待接入）", 0.0, "allowed",
-                    json.dumps({"entity_type": "待接入", "action": "mask", "masked_preview": "电商客户咨询记录（客户A示例日志 · 扫描逻辑待接入）", "direction": "both"}, ensure_ascii=False),
+                    "买家手机号 138****5678 咨询订单物流进度（客户A示例日志）", 0.0, "masked",
+                    json.dumps({"entity_type": "phone", "action": "mask", "masked_preview": "买家手机号 138****5678 咨询订单物流进度", "direction": "both"}, ensure_ascii=False),
                     ts,
                 ),
                 (
                     "log_seed_d2", "dlp", "app_lc_bi02", "数据分析 BI Agent", "customer_b", "customer",
-                    "金融风控报表输出（客户B示例日志 · 扫描逻辑待接入）", 0.0, "allowed",
-                    json.dumps({"entity_type": "待接入", "action": "aes_tokenize", "masked_preview": "金融风控报表输出（客户B示例日志 · 扫描逻辑待接入）", "direction": "both"}, ensure_ascii=False),
+                    "客户证件号 <<ENC_ID_CARD_7F92A1B4>> 资产汇总完成（客户B示例日志）", 0.0, "encrypted",
+                    json.dumps({"entity_type": "id_card", "action": "aes_tokenize", "masked_preview": "客户证件号 <<ENC_ID_CARD_7F92A1B4>> 资产汇总完成", "direction": "both"}, ensure_ascii=False),
                     ts,
                 ),
             ],

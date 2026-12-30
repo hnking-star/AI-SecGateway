@@ -103,6 +103,15 @@ def get_by_key(app_key: str) -> Optional[Tuple[Dict[str, Any], str]]:
         return _row_to_app(row), row["gw_api_key_hash"]
 
 
+def get_by_key_with_upstream_secret(app_key: str) -> Optional[Tuple[Dict[str, Any], str, str]]:
+    with get_conn() as conn:
+        row = conn.execute(f"{_APP_SELECT} WHERE a.app_key = ?", (app_key,)).fetchone()
+        if not row:
+            return None
+        raw_up = row["upstream_api_key_raw"] if "upstream_api_key_raw" in row.keys() else ""
+        return _row_to_app(row), row["gw_api_key_hash"], raw_up
+
+
 def create_app(
     *,
     name: str,
@@ -116,6 +125,7 @@ def create_app(
     upstream_mode: str,
     upstream_base_url: str,
     upstream_api_key_masked: str,
+    upstream_api_key_raw: str = "",
     upstream_model: str,
     upstream_latency_ms: int,
     modules: List[Dict[str, Any]],
@@ -128,11 +138,11 @@ def create_app(
             INSERT INTO applications (
                 id, name, app_key, platform_type, description, owner_id, owner,
                 gw_api_key_masked, gw_api_key_hash,
-                upstream_mode, upstream_base_url, upstream_api_key_masked, upstream_model,
+                upstream_mode, upstream_base_url, upstream_api_key_masked, upstream_api_key_raw, upstream_model,
                 upstream_status, upstream_latency_ms, integration_status, last_traffic_at,
                 enabled, today_requests, today_blocked, avg_latency_ms, modules_config_json,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, 'waiting_traffic', NULL, 1, 0, 0, 0, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, 'waiting_traffic', NULL, 1, 0, 0, 0, ?, ?, ?)
             """,
             (
                 app_id,
@@ -147,6 +157,7 @@ def create_app(
                 upstream_mode,
                 upstream_base_url,
                 upstream_api_key_masked,
+                upstream_api_key_raw,
                 upstream_model,
                 upstream_latency_ms,
                 json.dumps(modules, ensure_ascii=False),
@@ -167,6 +178,7 @@ def update_app(
     upstream_mode: Optional[str] = None,
     upstream_base_url: Optional[str] = None,
     upstream_api_key_masked: Optional[str] = None,
+    upstream_api_key_raw: Optional[str] = None,
     upstream_model: Optional[str] = None,
     enabled: Optional[bool] = None,
     modules: Optional[List[Dict[str, Any]]] = None,
@@ -184,7 +196,7 @@ def update_app(
             """
             UPDATE applications
             SET name = ?, platform_type = ?, description = ?, upstream_mode = ?,
-                upstream_base_url = ?, upstream_api_key_masked = ?, upstream_model = ?,
+                upstream_base_url = ?, upstream_api_key_masked = ?, upstream_api_key_raw = ?, upstream_model = ?,
                 enabled = ?, integration_status = ?, modules_config_json = ?, updated_at = ?
             WHERE id = ?
             """,
@@ -195,6 +207,7 @@ def update_app(
                 upstream_mode if upstream_mode is not None else row["upstream_mode"],
                 upstream_base_url if upstream_base_url is not None else row["upstream_base_url"],
                 upstream_api_key_masked if upstream_api_key_masked is not None else row["upstream_api_key_masked"],
+                upstream_api_key_raw if upstream_api_key_raw is not None else row["upstream_api_key_raw"],
                 upstream_model if upstream_model is not None else row["upstream_model"],
                 next_enabled,
                 next_status,

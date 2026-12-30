@@ -36,13 +36,15 @@ def get_channel(channel_id: str) -> Dict[str, Any]:
 
 
 def create_channel(data: Dict[str, Any]) -> Dict[str, Any]:
-    raw_key = data.get("api_key") or ""
+    raw_key = (data.get("api_key") or "").strip()
+    is_real_key = bool(raw_key and "••••" not in raw_key and raw_key != "sk-guard-demo")
     masked = raw_key if "••••" in raw_key else mask_secret(raw_key or "sk-guard-demo")
     return channel_repo.create_channel(
         name=data["name"].strip(),
         provider=data.get("provider", "deepseek"),
         base_url=data["base_url"].strip(),
         api_key_masked=masked,
+        api_key_raw=raw_key if is_real_key else "",
         model_name=data["model_name"].strip(),
         priority=int(data.get("priority", 1)),
         timeout_ms=int(data.get("timeout_ms", 3500)),
@@ -52,13 +54,16 @@ def create_channel(data: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def update_channel(channel_id: str, patch: Dict[str, Any]) -> Dict[str, Any]:
-    api_key_masked = mask_secret(patch["api_key"]) if patch.get("api_key") else None
+    raw_key = (patch.get("api_key") or "").strip() if patch.get("api_key") else ""
+    is_real_key = bool(raw_key and "••••" not in raw_key)
+    api_key_masked = mask_secret(raw_key) if raw_key else None
     updated = channel_repo.update_channel(
         channel_id,
         name=patch["name"].strip() if isinstance(patch.get("name"), str) else None,
         provider=patch.get("provider"),
         base_url=patch["base_url"].strip() if isinstance(patch.get("base_url"), str) else None,
         api_key_masked=api_key_masked,
+        api_key_raw=raw_key if is_real_key else None,
         model_name=patch["model_name"].strip() if isinstance(patch.get("model_name"), str) else None,
         priority=int(patch["priority"]) if patch.get("priority") is not None else None,
         timeout_ms=int(patch["timeout_ms"]) if patch.get("timeout_ms") is not None else None,
@@ -97,7 +102,7 @@ def probe_channel(channel_id: str) -> Dict[str, Any]:
     return {
         "ok": True,
         "latency_ms": latency,
-        "message": "渠道连通性占位探测正常（待接入真实模型调用）",
+        "message": "渠道连通性探测正常",
         "channel": updated,
     }
 

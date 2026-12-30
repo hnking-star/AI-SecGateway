@@ -6,8 +6,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from core.database import gen_id, get_conn, now_str
 
 
-def _row_to_channel(row: sqlite3.Row) -> Dict[str, Any]:
-    return {
+def _row_to_channel(row: sqlite3.Row, include_secret: bool = False) -> Dict[str, Any]:
+    data = {
         "id": row["id"],
         "name": row["name"],
         "provider": row["provider"],
@@ -22,6 +22,9 @@ def _row_to_channel(row: sqlite3.Row) -> Dict[str, Any]:
         "last_tested_at": row["last_tested_at"],
         "description": row["description"],
     }
+    if include_secret:
+        data["api_key"] = row["api_key_raw"] if "api_key_raw" in row.keys() else ""
+    return data
 
 
 def list_channels(
@@ -55,12 +58,27 @@ def get_by_id(channel_id: str) -> Optional[Dict[str, Any]]:
         return _row_to_channel(row) if row else None
 
 
+def get_by_id_with_secret(channel_id: str) -> Optional[Dict[str, Any]]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM guard_channels WHERE id = ?", (channel_id,)).fetchone()
+        return _row_to_channel(row, include_secret=True) if row else None
+
+
+def list_enabled_with_secrets() -> List[Dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM guard_channels WHERE enabled = 1 ORDER BY priority ASC, created_at ASC"
+        ).fetchall()
+    return [_row_to_channel(r, include_secret=True) for r in rows]
+
+
 def create_channel(
     *,
     name: str,
     provider: str,
     base_url: str,
     api_key_masked: str,
+    api_key_raw: str = "",
     model_name: str,
     priority: int,
     timeout_ms: int,
@@ -72,8 +90,8 @@ def create_channel(
     with get_conn() as conn:
         conn.execute(
             """
-            INSERT INTO guard_channels (id, name, provider, base_url, api_key_masked, model_name, priority, timeout_ms, enabled, health_status, last_latency_ms, last_tested_at, description, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'healthy', 130, ?, ?, ?)
+            INSERT INTO guard_channels (id, name, provider, base_url, api_key_masked, api_key_raw, model_name, priority, timeout_ms, enabled, health_status, last_latency_ms, last_tested_at, description, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'healthy', 130, ?, ?, ?)
             """,
             (
                 cid,
@@ -81,6 +99,7 @@ def create_channel(
                 provider,
                 base_url,
                 api_key_masked,
+                api_key_raw,
                 model_name,
                 priority,
                 timeout_ms,
@@ -101,6 +120,7 @@ def update_channel(
     provider: Optional[str] = None,
     base_url: Optional[str] = None,
     api_key_masked: Optional[str] = None,
+    api_key_raw: Optional[str] = None,
     model_name: Optional[str] = None,
     priority: Optional[int] = None,
     timeout_ms: Optional[int] = None,
@@ -114,7 +134,7 @@ def update_channel(
         conn.execute(
             """
             UPDATE guard_channels
-            SET name = ?, provider = ?, base_url = ?, api_key_masked = ?, model_name = ?,
+            SET name = ?, provider = ?, base_url = ?, api_key_masked = ?, api_key_raw = ?, model_name = ?,
                 priority = ?, timeout_ms = ?, enabled = ?, description = ?
             WHERE id = ?
             """,
@@ -123,6 +143,7 @@ def update_channel(
                 provider if provider is not None else row["provider"],
                 base_url if base_url is not None else row["base_url"],
                 api_key_masked if api_key_masked is not None else row["api_key_masked"],
+                api_key_raw if api_key_raw is not None else row["api_key_raw"],
                 model_name if model_name is not None else row["model_name"],
                 priority if priority is not None else row["priority"],
                 timeout_ms if timeout_ms is not None else row["timeout_ms"],

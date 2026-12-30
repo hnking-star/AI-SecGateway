@@ -52,13 +52,14 @@ def _extract_rule_config(module: str, data: Dict[str, Any], is_create: bool) -> 
         if is_create:
             return {
                 "scope": data.get("scope") or "global",
+                "direction": data.get("direction") or "input",
                 "match_type": data.get("match_type") or "regex",
                 "category": data.get("category") or "jailbreak",
                 "weight": float(data["weight"]) if data.get("weight") is not None else 0.75,
             }
         return {
             k: (float(data[k]) if k == "weight" else data[k])
-            for k in ("scope", "match_type", "category", "weight")
+            for k in ("scope", "direction", "match_type", "category", "weight")
             if k in data and data[k] is not None
         }
     if module == "tool":

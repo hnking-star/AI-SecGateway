@@ -121,7 +121,11 @@ interface AppContextValue {
   updatePromptRule: (id: string, patch: Partial<PromptRule>) => Promise<void>;
   togglePromptRule: (id: string, enabled?: boolean) => Promise<void>;
   deletePromptRule: (id: string) => Promise<void>;
-  runPromptTest: (text: string, appKey?: string) => Promise<PromptTestResult>;
+  runPromptTest: (
+    text: string,
+    direction?: 'input' | 'output',
+    appKey?: string
+  ) => Promise<PromptTestResult>;
 
   // Module 2: Tool & SQL Guard
   createSqliRule: (payload: Omit<SqliToolRule, 'id' | 'hit_count'>) => Promise<void>;
@@ -145,7 +149,12 @@ interface AppContextValue {
   updateDlpRule: (id: string, patch: Partial<DlpRule>) => Promise<void>;
   toggleDlpRule: (id: string, enabled?: boolean) => Promise<void>;
   deleteDlpRule: (id: string) => Promise<void>;
-  runDlpTest: (text: string, direction?: string, appKey?: string) => Promise<DlpTestResult>;
+  runDlpTest: (
+    text: string,
+    direction?: string,
+    appKey?: string,
+    traceId?: string
+  ) => Promise<DlpTestResult>;
 
   // Settings: Guard Channels & Users
   createGuardChannel: (payload: {
@@ -453,17 +462,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }));
   }, []);
 
-  const runPromptTest: AppContextValue['runPromptTest'] = useCallback(async (text, appKey) => {
-    const res = await apiFetch<{ result: PromptTestResult; log: PromptDetectionLog }>(
-      '/modules/prompt/test',
-      {
-        method: 'POST',
-        body: JSON.stringify(appKey ? { text, app_key: appKey } : { text }),
-      }
-    );
-    setDb((prev) => ({ ...prev, promptLogs: [res.log, ...prev.promptLogs] }));
-    return res.result;
-  }, []);
+  const runPromptTest: AppContextValue['runPromptTest'] = useCallback(
+    async (text, direction = 'input', appKey) => {
+      const res = await apiFetch<{ result: PromptTestResult; log: PromptDetectionLog }>(
+        '/modules/prompt/test',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            text,
+            direction,
+            ...(appKey ? { app_key: appKey } : {}),
+          }),
+        }
+      );
+      setDb((prev) => ({ ...prev, promptLogs: [res.log, ...prev.promptLogs] }));
+      return res.result;
+    },
+    []
+  );
 
   // --- Module 2: Tool & SQL Guard (/api/v1/rules?module=tool, /api/v1/tools, /api/v1/logs) ---
   const createSqliRule: AppContextValue['createSqliRule'] = useCallback(async (payload) => {
@@ -613,7 +629,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const runDlpTest: AppContextValue['runDlpTest'] = useCallback(
-    async (text, direction = 'both', appKey) => {
+    async (text, direction = 'input', appKey, traceId) => {
       const res = await apiFetch<{ result: DlpTestResult; log: DlpDetectionLog }>(
         '/modules/dlp/test',
         {
@@ -622,6 +638,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             text,
             direction,
             ...(appKey ? { app_key: appKey } : {}),
+            ...(traceId ? { trace_id: traceId } : {}),
           }),
         }
       );

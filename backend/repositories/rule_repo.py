@@ -169,6 +169,17 @@ def delete_rule(rule_id: str) -> bool:
         return cur.rowcount > 0
 
 
+def increment_hit_counts(rule_ids: List[str]) -> None:
+    clean_ids = [rid for rid in dict.fromkeys(rule_ids) if rid]
+    if not clean_ids:
+        return
+    with get_conn() as conn:
+        conn.executemany(
+            "UPDATE security_rules SET hit_count = hit_count + 1 WHERE id = ?",
+            [(rid,) for rid in clean_ids],
+        )
+
+
 # ---------------- Global Module Config ----------------
 
 def get_module_config(module: str) -> Optional[Dict[str, Any]]:
