@@ -94,6 +94,7 @@ export const AppsPage: React.FC = () => {
       upstream_mode: app.upstream_mode,
       upstream_base_url: app.upstream_base_url,
       upstream_model: app.upstream_model,
+      upstream_api_key: '',
     });
     setModalOpen(true);
   };
@@ -103,13 +104,17 @@ export const AppsPage: React.FC = () => {
     setSaving(true);
     try {
       if (editingApp) {
-        await updateApp(editingApp.id, {
+        const patch: Partial<Application> & { upstream_api_key?: string } = {
           name: values.name,
           platform_type: values.platform_type,
           upstream_mode: values.upstream_mode,
           upstream_base_url: values.upstream_base_url,
           upstream_model: values.upstream_model,
-        });
+        };
+        if (values.upstream_api_key && String(values.upstream_api_key).trim()) {
+          patch.upstream_api_key = String(values.upstream_api_key).trim();
+        }
+        await updateApp(editingApp.id, patch);
         message.success(`已保存应用「${values.name}」`);
         setModalOpen(false);
       } else {
@@ -480,11 +485,20 @@ export const AppsPage: React.FC = () => {
                   </Form.Item>
                 </Col>
               </Row>
-              {!editingApp && (
-                <Form.Item name="upstream_api_key" label="上游 API Key" rules={[{ required: true }]}>
-                  <Input.Password placeholder="sk-..." />
-                </Form.Item>
-              )}
+              <Form.Item
+                name="upstream_api_key"
+                label="上游 API Key"
+                rules={editingApp ? [] : [{ required: true }]}
+                extra={
+                  editingApp
+                    ? `当前已配置：${editingApp.upstream_api_key_masked || '未配置'}（留空保持不变）`
+                    : undefined
+                }
+              >
+                <Input.Password
+                  placeholder={editingApp ? '留空保持原上游密钥不变，填入新 Key 即替换' : 'sk-...'}
+                />
+              </Form.Item>
             </>
           )}
         </Form>

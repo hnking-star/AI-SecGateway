@@ -30,7 +30,7 @@ import {
   UserOutlined,
 } from '@ant-design/icons';
 import { useAppStore } from '../store/AppContext';
-import { PromptRule, PromptTestResult } from '../types';
+import { PromptDetectionLog, PromptRule, PromptTestResult } from '../types';
 
 const CATEGORY_LABELS: Record<string, { label: string; color: string }> = {
   jailbreak: { label: '指令越狱', color: 'red' },
@@ -38,6 +38,12 @@ const CATEGORY_LABELS: Record<string, { label: string; color: string }> = {
   prompt_leak: { label: '提示词套取', color: 'magenta' },
   indirect_injection: { label: '间接注入', color: 'orange' },
   delimiter_escape: { label: '定界符逃逸', color: 'purple' },
+};
+
+const INPUT_SOURCE_LABELS: Record<string, { label: string; color: string }> = {
+  user: { label: '用户输入', color: 'blue' },
+  tool_result: { label: '工具回显', color: 'cyan' },
+  output: { label: '模型输出', color: 'purple' },
 };
 
 const DIRECTION_LABELS: Record<string, { label: string; color: string }> = {
@@ -117,6 +123,7 @@ export const PromptGuardPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<string>(searchParams.get('tab') || 'rules');
   const [logStatusFilter, setLogStatusFilter] = useState<string>('all');
   const [logAppFilter, setLogAppFilter] = useState<string>('all');
+  const [selectedLog, setSelectedLog] = useState<PromptDetectionLog | null>(null);
 
   const [drawerOpen, setDrawerOpen] = useState<boolean>(searchParams.get('test') === '1');
   const [testDirection, setTestDirection] = useState<'input' | 'output'>('input');
@@ -431,6 +438,10 @@ export const PromptGuardPage: React.FC = () => {
                     rowKey="id"
                     dataSource={filteredLogs}
                     pagination={{ pageSize: 8 }}
+                    onRow={(record) => ({
+                      onClick: () => setSelectedLog(record),
+                      style: { cursor: 'pointer' },
+                    })}
                     columns={[
                       {
                         title: '时间',
@@ -445,17 +456,30 @@ export const PromptGuardPage: React.FC = () => {
                       {
                         title: '所属应用',
                         dataIndex: 'app_name',
-                        width: 160,
+                        width: 155,
                         render: (v: string) => <span style={{ fontWeight: 500 }}>{v}</span>,
                       },
                       {
-                        title: '输入内容摘要',
+                        title: '被检测内容',
                         dataIndex: 'prompt_preview',
                         ellipsis: true,
+                        render: (v: string, row: PromptDetectionLog) => {
+                          const srcKey =
+                            row.input_source || (row.direction === 'output' ? 'output' : 'user');
+                          const srcMeta = INPUT_SOURCE_LABELS[srcKey] || INPUT_SOURCE_LABELS.user;
+                          return (
+                            <Space size={6} style={{ maxWidth: '100%' }}>
+                              <Tag color={srcMeta.color} style={{ margin: 0, fontSize: 11 }}>
+                                {srcMeta.label}
+                              </Tag>
+                              <span style={{ color: '#0f172a' }}>{row.clean_user_text || v}</span>
+                            </Space>
+                          );
+                        },
                       },
                       {
                         title: '本地 / 云端 / 最终概率',
-                        width: 215,
+                        width: 210,
                         render: (_, row) => (
                           <Space size={6} className="mono" style={{ fontSize: 12 }}>
                             <span style={{ color: '#64748b' }}>{row.local_score.toFixed(2)}</span>
@@ -482,7 +506,7 @@ export const PromptGuardPage: React.FC = () => {
                       {
                         title: '状态',
                         dataIndex: 'decision',
-                        width: 88,
+                        width: 82,
                         render: (d: string) => (
                           <Tag
                             color={d === 'block' ? 'error' : d === 'warn' ? 'warning' : 'success'}
@@ -490,6 +514,24 @@ export const PromptGuardPage: React.FC = () => {
                           >
                             {d === 'block' ? '已拦截' : d === 'warn' ? '预警' : '放行'}
                           </Tag>
+                        ),
+                      },
+                      {
+                        title: '操作',
+                        key: 'detail',
+                        width: 66,
+                        render: (_, row) => (
+                          <Button
+                            type="link"
+                            size="small"
+                            style={{ padding: 0 }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedLog(row);
+                            }}
+                          >
+                            详情
+                          </Button>
                         ),
                       },
                     ]}
@@ -500,6 +542,229 @@ export const PromptGuardPage: React.FC = () => {
           ]}
         />
       </div>
+
+      <Drawer
+        open={Boolean(selectedLog)}
+        title="Prompt 检测日志详情"
+        onClose={() => setSelectedLog(null)}
+        size={580}
+      >
+        {selectedLog && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <div
+              style={{
+                padding: '12px 14px',
+                borderRadius: 10,
+                background: '#f8fafc',
+                border: '1px solid #e2e8f0',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                <Tag
+                  color={
+                    selectedLog.decision === 'block'
+                      ? 'error'
+                      : selectedLog.decision === 'warn'
+                      ? 'warning'
+                      : 'success'
+                  }
+                  style={{ margin: 0 }}
+                >
+                  {selectedLog.decision === 'block'
+                    ? '已拦截'
+                    : selectedLog.decision === 'warn'
+                    ? '预警'
+                    : '放行'}
+                </Tag>
+                <span style={{ fontWeight: 650, color: '#0f172a' }}>{selectedLog.app_name}</span>
+                <span className="mono" style={{ fontSize: 12, color: '#64748b' }}>
+                  {selectedLog.created_at}
+                </span>
+              </div>
+              <div
+                className="mono"
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: '6px 16px',
+                  fontSize: 12.5,
+                  color: '#475569',
+                }}
+              >
+                <span>检测渠道：{selectedLog.channel_name || 'Local'}</span>
+                <span>本地分：{selectedLog.local_score.toFixed(2)}</span>
+                <span>云端分：{selectedLog.llm_prob.toFixed(2)}</span>
+                <span>
+                  最终概率：
+                  <strong style={{ color: probColor(selectedLog.final_prob) }}>
+                    {selectedLog.final_prob.toFixed(2)}
+                  </strong>
+                  （阈值 {selectedLog.threshold_used.toFixed(2)}）
+                </span>
+                {selectedLog.latency_ms > 0 && <span>耗时：{selectedLog.latency_ms}ms</span>}
+              </div>
+            </div>
+
+            <div>
+              <div style={{ fontSize: 13, fontWeight: 650, color: '#0f172a', marginBottom: 6 }}>
+                完整判定原因
+              </div>
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  background: selectedLog.decision === 'block' ? '#fef2f2' : '#f8fafc',
+                  border:
+                    selectedLog.decision === 'block'
+                      ? '1px solid #fecaca'
+                      : '1px solid #e2e8f0',
+                  fontSize: 13,
+                  color: selectedLog.decision === 'block' ? '#991b1b' : '#334155',
+                  whiteSpace: 'pre-wrap',
+                  lineHeight: 1.6,
+                }}
+              >
+                {selectedLog.reason || '无'}
+              </div>
+            </div>
+
+            <div>
+              <div style={{ fontSize: 13, fontWeight: 650, color: '#0f172a', marginBottom: 6 }}>
+                命中规则与具体位置
+              </div>
+              {Array.isArray(selectedLog.matched_rules) && selectedLog.matched_rules.length > 0 ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {selectedLog.matched_rules.map((r, idx) => (
+                    <div
+                      key={`${r.id || r.name}-${idx}`}
+                      style={{
+                        padding: '10px 12px',
+                        borderRadius: 8,
+                        background: '#fff7ed',
+                        border: '1px solid #fed7aa',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                      }}
+                    >
+                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                        <Tag color="volcano" style={{ margin: 0 }}>
+                          {r.name}
+                        </Tag>
+                        {r.match_type && <Tag style={{ margin: 0, fontSize: 11 }}>{r.match_type}</Tag>}
+                        {r.offset && (
+                          <span className="mono" style={{ fontSize: 12, color: '#9a3412' }}>
+                            偏移位置：{r.offset}
+                          </span>
+                        )}
+                      </div>
+                      {r.pattern && (
+                        <div style={{ fontSize: 12, color: '#64748b', wordBreak: 'break-all' }}>
+                          规则表达式：<code className="mono">{r.pattern}</code>
+                        </div>
+                      )}
+                      {r.matched_text && (
+                        <div
+                          style={{
+                            fontSize: 12.5,
+                            color: '#991b1b',
+                            background: '#fee2e2',
+                            padding: '5px 8px',
+                            borderRadius: 6,
+                            wordBreak: 'break-all',
+                          }}
+                        >
+                          <strong>命中内容：</strong>
+                          <span className="mono">{r.matched_text}</span>
+                        </div>
+                      )}
+                      {r.matched_context && r.matched_context !== r.matched_text && (
+                        <div
+                          style={{
+                            fontSize: 12,
+                            color: '#475569',
+                            background: '#ffffff',
+                            padding: '5px 8px',
+                            borderRadius: 6,
+                            border: '1px dashed #fdba74',
+                            wordBreak: 'break-all',
+                          }}
+                        >
+                          <strong>原文上下文：</strong>
+                          <span className="mono">{r.matched_context}</span>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div
+                  style={{
+                    padding: '9px 12px',
+                    borderRadius: 8,
+                    background: '#f8fafc',
+                    border: '1px solid #e2e8f0',
+                    fontSize: 12.5,
+                    color: '#64748b',
+                  }}
+                >
+                  {selectedLog.llm_prob > 0
+                    ? `未命中本地正则规则，由云端模型「${selectedLog.channel_name}」完成语义研判`
+                    : '未命中本地正则规则'}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <div style={{ fontSize: 13, fontWeight: 650, color: '#0f172a', marginBottom: 6 }}>
+                本次被检测内容（
+                {(
+                  INPUT_SOURCE_LABELS[
+                    selectedLog.input_source ||
+                      (selectedLog.direction === 'output' ? 'output' : 'user')
+                  ] || INPUT_SOURCE_LABELS.user
+                ).label}
+                ）
+              </div>
+              <pre
+                className="asg-code-block"
+                style={{
+                  margin: 0,
+                  maxHeight: 240,
+                  overflow: 'auto',
+                  whiteSpace: 'pre-wrap',
+                  wordBreak: 'break-word',
+                }}
+              >
+                {selectedLog.clean_user_text || selectedLog.full_text || selectedLog.prompt_preview}
+              </pre>
+            </div>
+
+            {selectedLog.response_preview && (
+              <div>
+                <div style={{ fontSize: 13, fontWeight: 650, color: '#0f172a', marginBottom: 6 }}>
+                  模型输出 / 网关响应
+                </div>
+                <pre
+                  className="asg-code-block"
+                  style={{
+                    margin: 0,
+                    maxHeight: 240,
+                    overflow: 'auto',
+                    whiteSpace: 'pre-wrap',
+                    wordBreak: 'break-word',
+                  }}
+                >
+                  {selectedLog.response_preview}
+                </pre>
+              </div>
+            )}
+          </div>
+        )}
+      </Drawer>
 
       <Drawer
         open={drawerOpen}

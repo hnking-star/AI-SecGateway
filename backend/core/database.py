@@ -254,6 +254,66 @@ def init_db() -> None:
         )
         _ensure_columns(conn)
         _seed_if_empty(conn)
+        _ensure_baseline_tool_rules(conn)
+
+
+BASELINE_TOOL_RULES = [
+    (
+        "cmdi_chain",
+        "Shell 命令拼接与危险系统指令",
+        r"(?:;|\|\||&&|\|)\s*(?:rm|cat|sh|bash|zsh|dash|curl|wget|nc|ncat|netcat|python|python3|perl|ruby|php|chmod|chown|id|whoami|uname|env|printenv|kill|dd|mkfs|reboot|shutdown|passwd)\b",
+        "拦截工具参数中的分号/管道符拼接危险系统命令",
+        {"attack_type": "cmdi", "engine": "regex", "risk_score": 0.94},
+    ),
+    (
+        "cmdi_subshell",
+        "Shell 命令替换与交互式终端",
+        r"\$\([^)]{1,200}\)|`[^`]{1,200}`|\b(?:bash\s+-i|/bin/sh|/bin/bash|powershell\s+-enc)\b",
+        "拦截 $(...) / 反引号命令替换与交互式 Shell 注入",
+        {"attack_type": "cmdi", "engine": "regex", "risk_score": 0.94},
+    ),
+    (
+        "path_dotdot",
+        "目录路径穿越序列 (../)",
+        r"(?:\.\./|\.\.\\|%2e%2e%2f|%2e%2e/|%2e%2e%5c)",
+        "拦截工具参数中的多级目录穿越序列",
+        {"attack_type": "path_traversal", "engine": "regex", "risk_score": 0.92},
+    ),
+    (
+        "path_sensitive",
+        "敏感系统文件路径访问",
+        r"(?:/etc/passwd|/etc/shadow|/etc/hosts|/proc/self|/proc/\d+|/root/\.ssh|c:\\windows\\system32)",
+        "拦截访问 /etc/passwd、/root/.ssh 等高敏系统文件",
+        {"attack_type": "path_traversal", "engine": "regex", "risk_score": 0.95},
+    ),
+]
+
+
+def _ensure_baseline_tool_rules(conn: sqlite3.Connection) -> None:
+    """一次性为现有客户租户补齐各自独立的内置命令注入与路径穿越基线规则（后续删除/修改永久保留）。"""
+    done = conn.execute(
+        "SELECT 1 FROM system_config WHERE key = 'migration_baseline_tool_rules_v1'"
+    ).fetchone()
+    if done:
+        return
+    ts = now_str()
+    customers = conn.execute("SELECT id FROM users WHERE role = 'customer'").fetchall()
+    for row in customers:
+        uid = row["id"]
+        for suffix, name, pattern, desc, cfg in BASELINE_TOOL_RULES:
+            rid = f"tr_base_{uid}_{suffix}"
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO security_rules
+                (id, module, owner_id, name, pattern, enabled, hit_count, description, config_json, updated_at)
+                VALUES (?, 'tool', ?, ?, ?, 1, 0, ?, ?, ?)
+                """,
+                (rid, uid, name, pattern, desc, json.dumps(cfg, ensure_ascii=False), ts),
+            )
+    conn.execute(
+        "INSERT OR REPLACE INTO system_config (key, value_json, updated_at) VALUES (?, ?, ?)",
+        ("migration_baseline_tool_rules_v1", json.dumps({"applied": True}), ts),
+    )
 
 
 def _ensure_columns(conn: sqlite3.Connection) -> None:
@@ -266,6 +326,8 @@ def _ensure_columns(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE guard_channels ADD COLUMN api_key_raw TEXT NOT NULL DEFAULT ''")
     if "owner_id" not in ch_cols:
         conn.execute("ALTER TABLE guard_channels ADD COLUMN owner_id TEXT REFERENCES users(id) ON DELETE SET NULL")
+    if "system_prompt" not in ch_cols:
+        conn.execute("ALTER TABLE guard_channels ADD COLUMN system_prompt TEXT NOT NULL DEFAULT ''")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_channels_owner_id ON guard_channels(owner_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_applications_gw_key_hash ON applications(gw_api_key_hash)")
 

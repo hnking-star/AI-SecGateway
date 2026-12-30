@@ -86,6 +86,7 @@ export const DlpGuardPage: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<string>(searchParams.get('tab') || 'rules');
   const [logStatusFilter, setLogStatusFilter] = useState<string>('all');
+  const [selectedLog, setSelectedLog] = useState<DlpDetectionLog | null>(null);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sampleText, setSampleText] = useState(DLP_QUICK_EXAMPLES[0].text);
@@ -336,6 +337,10 @@ export const DlpGuardPage: React.FC = () => {
                     rowKey="id"
                     dataSource={filteredLogs}
                     pagination={{ pageSize: 8 }}
+                    onRow={(record) => ({
+                      onClick: () => setSelectedLog(record),
+                      style: { cursor: 'pointer' },
+                    })}
                     columns={[
                       {
                         title: '时间',
@@ -350,33 +355,52 @@ export const DlpGuardPage: React.FC = () => {
                       {
                         title: '所属应用',
                         dataIndex: 'app_name',
-                        width: 165,
+                        width: 155,
                       },
                       {
                         title: '命中敏感类型',
                         dataIndex: 'entity_type',
-                        width: 150,
+                        width: 145,
                         render: (v: string) => <Tag color="blue" style={{ margin: 0 }}>{v}</Tag>,
                       },
                       {
                         title: '处理方式',
                         dataIndex: 'action',
-                        width: 125,
+                        width: 118,
                         render: (a: DlpDetectionLog['action']) => {
                           const cfg = ACTION_LABELS[a] || { label: a, color: 'default' };
                           return <Tag color={cfg.color} style={{ margin: 0 }}>{cfg.label}</Tag>;
                         },
                       },
                       {
-                        title: '处理后文本摘要',
+                        title: '脱敏命中与结果',
                         dataIndex: 'masked_preview',
                         ellipsis: true,
-                        render: (v: string) => <span className="mono" style={{ fontSize: 12 }}>{v}</span>,
+                        render: (v: string, row: DlpDetectionLog) => {
+                          const hits = Array.isArray(row.hits) ? row.hits : [];
+                          const hitText =
+                            hits.length > 0
+                              ? Array.from(
+                                  new Set(
+                                    hits.map((h) => {
+                                      const label =
+                                        h.rule_name ||
+                                        ENTITY_LABELS[h.entity_type || ''] ||
+                                        h.entity_type ||
+                                        '敏感项';
+                                      const val = h.replacement || h.original || '';
+                                      return val ? `${label}: ${val}` : label;
+                                    })
+                                  )
+                                ).join('；')
+                              : row.clean_processed_text || v;
+                          return <span className="mono" style={{ fontSize: 12 }}>{hitText}</span>;
+                        },
                       },
                       {
                         title: '状态',
                         dataIndex: 'status',
-                        width: 96,
+                        width: 86,
                         render: (s: DlpDetectionLog['status']) => {
                           const map = {
                             masked: { color: 'cyan', text: '已脱敏' },
@@ -388,6 +412,24 @@ export const DlpGuardPage: React.FC = () => {
                           return <Tag color={item.color} style={{ margin: 0 }}>{item.text}</Tag>;
                         },
                       },
+                      {
+                        title: '操作',
+                        key: 'detail',
+                        width: 66,
+                        render: (_: unknown, row: DlpDetectionLog) => (
+                          <Button
+                            type="link"
+                            size="small"
+                            style={{ padding: 0 }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedLog(row);
+                            }}
+                          >
+                            详情
+                          </Button>
+                        ),
+                      },
                     ]}
                   />
                 </div>
@@ -396,6 +438,124 @@ export const DlpGuardPage: React.FC = () => {
           ]}
         />
       </div>
+
+      <Drawer
+        open={Boolean(selectedLog)}
+        title="数据脱敏检测详情"
+        onClose={() => setSelectedLog(null)}
+        size={560}
+      >
+        {selectedLog && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <div
+              style={{
+                padding: '12px 14px',
+                borderRadius: 10,
+                background: '#f8fafc',
+                border: '1px solid #e2e8f0',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                <Tag color={ACTION_LABELS[selectedLog.action]?.color || 'default'} style={{ margin: 0 }}>
+                  {ACTION_LABELS[selectedLog.action]?.label || selectedLog.action}
+                </Tag>
+                <Tag style={{ margin: 0 }}>
+                  {selectedLog.direction === 'output' ? '出向响应' : '入向请求'}
+                </Tag>
+                <span style={{ fontWeight: 650, color: '#0f172a' }}>{selectedLog.app_name}</span>
+                <span className="mono" style={{ fontSize: 12, color: '#64748b' }}>
+                  {selectedLog.created_at}
+                </span>
+                {selectedLog.latency_ms ? (
+                  <span className="mono" style={{ fontSize: 12, color: '#64748b' }}>
+                    {selectedLog.latency_ms}ms
+                  </span>
+                ) : null}
+              </div>
+              {selectedLog.reason && (
+                <div style={{ fontSize: 12.5, color: '#475569' }}>{selectedLog.reason}</div>
+              )}
+            </div>
+
+            <div>
+              <div style={{ fontSize: 13, fontWeight: 650, color: '#0f172a', marginBottom: 8 }}>
+                命中敏感项明细（{Array.isArray(selectedLog.hits) ? selectedLog.hits.length : 0} 处）
+              </div>
+              {Array.isArray(selectedLog.hits) && selectedLog.hits.length > 0 ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {selectedLog.hits.map((h, idx) => (
+                    <div
+                      key={`${h.rule_id || idx}-${idx}`}
+                      style={{
+                        padding: '10px 12px',
+                        borderRadius: 8,
+                        background: '#f0f9ff',
+                        border: '1px solid #bae6fd',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                      }}
+                    >
+                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                        <Tag color="blue" style={{ margin: 0 }}>
+                          {h.rule_name || '脱敏规则'}
+                        </Tag>
+                        <Tag style={{ margin: 0, fontSize: 11 }}>
+                          {ENTITY_LABELS[h.entity_type || ''] || h.entity_type || '敏感数据'}
+                        </Tag>
+                        {h.action && (
+                          <Tag color={ACTION_LABELS[h.action]?.color || 'default'} style={{ margin: 0, fontSize: 11 }}>
+                            {ACTION_LABELS[h.action]?.label || h.action}
+                          </Tag>
+                        )}
+                      </div>
+                      <div className="mono" style={{ fontSize: 12.5, color: '#0c4a6e', wordBreak: 'break-all' }}>
+                        脱敏/替换结果：<strong>{h.replacement || h.original || '-'}</strong>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 8,
+                    background: '#f8fafc',
+                    border: '1px solid #e2e8f0',
+                    fontSize: 12.5,
+                    color: '#64748b',
+                  }}
+                >
+                  命中类型：{selectedLog.entity_type}
+                </div>
+              )}
+            </div>
+
+            {(selectedLog.clean_processed_text || selectedLog.masked_preview) && (
+              <div>
+                <div style={{ fontSize: 13, fontWeight: 650, color: '#0f172a', marginBottom: 6 }}>
+                  脱敏后内容
+                </div>
+                <pre
+                  className="asg-code-block"
+                  style={{
+                    margin: 0,
+                    maxHeight: 260,
+                    overflow: 'auto',
+                    whiteSpace: 'pre-wrap',
+                    wordBreak: 'break-word',
+                  }}
+                >
+                  {selectedLog.clean_processed_text || selectedLog.masked_preview}
+                </pre>
+              </div>
+            )}
+          </div>
+        )}
+      </Drawer>
 
       <Drawer
         open={drawerOpen}

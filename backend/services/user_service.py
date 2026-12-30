@@ -3,9 +3,9 @@
 import sqlite3
 from typing import Any, Dict, Optional
 
-from core.database import hash_pwd
+from core.database import BASELINE_TOOL_RULES, hash_pwd
 from core.exceptions import BadRequestError, ConflictError, NotFoundError
-from repositories import user_repo
+from repositories import rule_repo, user_repo
 
 
 def list_users(
@@ -41,7 +41,7 @@ def get_user(user_id: str) -> Dict[str, Any]:
 def create_user(data: Dict[str, Any]) -> Dict[str, Any]:
     raw_pwd = data.get("password") or "123456"
     try:
-        return user_repo.create_user(
+        user = user_repo.create_user(
             username=data["username"].strip(),
             password_hash=hash_pwd(raw_pwd),
             display_name=data["display_name"].strip(),
@@ -52,6 +52,19 @@ def create_user(data: Dict[str, Any]) -> Dict[str, Any]:
         )
     except sqlite3.IntegrityError as exc:
         raise ConflictError("登录账号已存在") from exc
+
+    if user.get("role") == "customer":
+        for _, name, pattern, desc, cfg in BASELINE_TOOL_RULES:
+            rule_repo.create_rule(
+                module="tool",
+                owner_id=user["id"],
+                name=name,
+                pattern=pattern,
+                enabled=True,
+                description=desc,
+                config=dict(cfg),
+            )
+    return user
 
 
 def update_user(user_id: str, patch: Dict[str, Any]) -> Dict[str, Any]:

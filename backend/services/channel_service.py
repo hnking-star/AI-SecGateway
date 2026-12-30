@@ -77,6 +77,7 @@ def create_channel(data: Dict[str, Any], current_user: Dict[str, Any]) -> Dict[s
         timeout_ms=int(data.get("timeout_ms", 3500)),
         enabled=bool(data.get("enabled", True)),
         description=data.get("description", "").strip(),
+        system_prompt=(data.get("system_prompt") or "").strip(),
     )
 
 
@@ -101,6 +102,7 @@ def update_channel(channel_id: str, patch: Dict[str, Any], current_user: Dict[st
         timeout_ms=int(patch["timeout_ms"]) if patch.get("timeout_ms") is not None else None,
         enabled=patch.get("enabled"),
         description=patch.get("description"),
+        system_prompt=patch["system_prompt"].strip() if isinstance(patch.get("system_prompt"), str) else None,
     )
     if not updated:
         raise NotFoundError("模型渠道不存在")

@@ -37,6 +37,7 @@ export interface GuardChannel {
   last_latency_ms: number;
   last_tested_at: string;
   description: string;
+  system_prompt?: string;
 }
 
 export interface AppModuleBinding {
@@ -54,6 +55,7 @@ export interface AppModuleBinding {
     ast_enabled?: boolean;
     strict_readonly_sql?: boolean;
     ssrf_dns_rebind_check?: boolean;
+    whitelist_enabled?: boolean;
     identity_override_enabled?: boolean;
     dlp_direction?: 'input' | 'output' | 'both';
     dlp_action?: 'aes' | 'mask' | 'block';
@@ -139,12 +141,46 @@ export interface PromptTestResult {
   stub?: boolean;
 }
 
+export interface MatchedPromptRuleDetail {
+  id?: string;
+  name: string;
+  category?: string;
+  match_type?: string;
+  pattern?: string;
+  weight?: number;
+  matched_text?: string;
+  matched_context?: string;
+  offset?: string;
+}
+
+export interface ToolFindingDetail {
+  type?: string;
+  rule_name?: string;
+  field?: string;
+  risk_score?: number;
+  detail?: string;
+}
+
+export interface DlpHitDetail {
+  rule_id?: string;
+  rule_name?: string;
+  entity_type?: string;
+  action?: string;
+  original?: string;
+  replacement?: string;
+}
+
 export interface PromptDetectionLog {
   id: string;
   app_key: string;
   app_name: string;
   user_id: string;
   prompt_preview: string;
+  clean_user_text?: string;
+  full_text?: string;
+  direction?: 'input' | 'output';
+  input_source?: 'user' | 'tool_result' | 'output';
+  response_preview?: string;
   local_score: number;
   llm_prob: number;
   final_prob: number;
@@ -152,9 +188,12 @@ export interface PromptDetectionLog {
   decision: 'allow' | 'warn' | 'block';
   category: string;
   reason: string;
+  matched_rules?: MatchedPromptRuleDetail[];
+  matched_fingerprints?: string[];
   channel_name: string;
   latency_ms: number;
   created_at: string;
+  detail?: Record<string, unknown>;
 }
 
 export interface ToolDetectionLog {
@@ -167,9 +206,13 @@ export interface ToolDetectionLog {
   caller_role: UserRole;
   args_preview: string;
   risk_feature: string;
+  findings?: ToolFindingDetail[];
+  matched_rules?: { id?: string; name?: string; pattern?: string; match_type?: string }[];
+  ast_nodes?: { rule_name?: string; expression?: string }[];
   risk_score: number;
   status: 'blocked' | 'allowed' | 'pending' | 'approved' | 'rejected';
   reviewer?: string;
+  detail?: Record<string, unknown>;
 }
 
 export interface DlpDetectionLog {
@@ -179,8 +222,14 @@ export interface DlpDetectionLog {
   app_name: string;
   entity_type: string;
   action: 'mask' | 'aes_tokenize' | 'block' | 'allow';
+  direction?: 'input' | 'output';
+  hits?: DlpHitDetail[];
+  reason?: string;
   masked_preview: string;
+  clean_processed_text?: string;
+  latency_ms?: number;
   status: 'masked' | 'encrypted' | 'blocked' | 'allowed';
+  detail?: Record<string, unknown>;
 }
 
 export interface ToolRegistryItem {

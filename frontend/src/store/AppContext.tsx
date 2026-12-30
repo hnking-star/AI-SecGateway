@@ -104,7 +104,7 @@ interface AppContextValue {
     upstream_api_key?: string;
     upstream_model?: string;
   }) => Promise<{ app: Application; rawGatewayKey: string; gatewayBaseUrl: string }>;
-  updateApp: (id: string, patch: Partial<Application>) => Promise<void>;
+  updateApp: (id: string, patch: Partial<Application> & { upstream_api_key?: string }) => Promise<void>;
   toggleApp: (id: string, enabled?: boolean) => Promise<void>;
   deleteApp: (id: string) => Promise<void>;
   rotateAppKey: (id: string) => Promise<{ rawGatewayKey: string }>;
@@ -167,6 +167,7 @@ interface AppContextValue {
     timeout_ms: number;
     enabled?: boolean;
     description?: string;
+    system_prompt?: string;
   }) => Promise<void>;
   updateGuardChannel: (id: string, patch: Partial<GuardChannel> & { api_key?: string }) => Promise<void>;
   toggleGuardChannel: (id: string, enabled?: boolean) => Promise<void>;
@@ -288,6 +289,54 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       active = false;
     };
   }, [loadAllData]);
+
+  // 静默轮询：登录后每 3 秒自动同步最新日志与应用请求计数（页面切到后台时自动暂停）
+  useEffect(() => {
+    if (!session.loggedIn) return;
+    let active = true;
+    let inFlight = false;
+
+    const pollLiveTraffic = async () => {
+      if (!active || inFlight || document.visibilityState !== 'visible') return;
+      const token = getAuthToken();
+      if (!token) return;
+      inFlight = true;
+      try {
+        const [appsRes, promptLogsRes, toolLogsRes, dlpLogsRes] = await Promise.all([
+          apiFetch<PaginatedResult<Application>>('/apps'),
+          apiFetch<PaginatedResult<PromptDetectionLog>>('/logs?module=prompt'),
+          apiFetch<PaginatedResult<ToolDetectionLog>>('/logs?module=tool'),
+          apiFetch<PaginatedResult<DlpDetectionLog>>('/logs?module=dlp'),
+        ]);
+        if (!active) return;
+        setDb((prev) => ({
+          ...prev,
+          applications: appsRes.items,
+          promptLogs: promptLogsRes.items,
+          toolLogs: toolLogsRes.items,
+          dlpLogs: dlpLogsRes.items,
+        }));
+      } catch {
+        // 静默忽略单次轮询网络抖动，不打断用户当前页面操作
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const timer = window.setInterval(pollLiveTraffic, 3000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void pollLiveTraffic();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [session.loggedIn]);
 
   const login = useCallback(
     async (username: string, password: string) => {

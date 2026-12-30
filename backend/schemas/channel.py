@@ -14,6 +14,7 @@ class ChannelCreateRequest(BaseModel):
     timeout_ms: int = 3500
     enabled: bool = True
     description: str = ""
+    system_prompt: str = ""
 
 
 class ChannelUpdateRequest(BaseModel):
@@ -26,6 +27,7 @@ class ChannelUpdateRequest(BaseModel):
     timeout_ms: Optional[int] = None
     enabled: Optional[bool] = None
     description: Optional[str] = None
+    system_prompt: Optional[str] = None
 
 
 class ChannelPriorityRequest(BaseModel):
@@ -50,6 +52,7 @@ class ChannelResponse(BaseModel):
     last_latency_ms: int
     last_tested_at: str
     description: str
+    system_prompt: str = ""
 
 
 class ChannelProbeResponse(BaseModel):

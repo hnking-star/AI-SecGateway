@@ -24,10 +24,17 @@ def _row_to_log(row: sqlite3.Row) -> Dict[str, Any]:
         "detail": detail,
     }
     if module == "prompt":
+        direction = str(detail.get("direction") or "input")
+        default_source = "output" if direction == "output" else "user"
         base.update(
             {
                 "user_id": row["caller_user"],
                 "prompt_preview": row["summary"],
+                "clean_user_text": detail.get("clean_user_text", ""),
+                "full_text": detail.get("full_text", row["summary"]),
+                "direction": direction,
+                "input_source": detail.get("input_source", default_source),
+                "response_preview": detail.get("response_preview", ""),
                 "local_score": float(detail.get("local_score", 0.0)),
                 "llm_prob": float(detail.get("llm_prob", 0.0)),
                 "final_prob": float(detail.get("final_prob", row["risk_score"])),
@@ -35,6 +42,8 @@ def _row_to_log(row: sqlite3.Row) -> Dict[str, Any]:
                 "decision": row["status"],
                 "category": detail.get("category", "safe"),
                 "reason": detail.get("reason", ""),
+                "matched_rules": detail.get("matched_rules", []),
+                "matched_fingerprints": detail.get("matched_fingerprints", []),
                 "channel_name": detail.get("channel_name", "Stub"),
                 "latency_ms": int(detail.get("latency_ms", 0)),
             }
@@ -45,6 +54,9 @@ def _row_to_log(row: sqlite3.Row) -> Dict[str, Any]:
                 "tool_name": detail.get("tool_name", ""),
                 "args_preview": detail.get("args_preview", ""),
                 "risk_feature": detail.get("risk_feature", row["summary"]),
+                "findings": detail.get("findings", []),
+                "matched_rules": detail.get("matched_rules", []),
+                "ast_nodes": detail.get("ast_nodes", []),
                 "reviewer": detail.get("reviewer", ""),
             }
         )
@@ -53,7 +65,12 @@ def _row_to_log(row: sqlite3.Row) -> Dict[str, Any]:
             {
                 "entity_type": detail.get("entity_type", "无命中"),
                 "action": detail.get("action", "allow"),
+                "direction": detail.get("direction", "input"),
+                "hits": detail.get("hits", []),
+                "reason": detail.get("reason", ""),
                 "masked_preview": detail.get("masked_preview", row["summary"]),
+                "clean_processed_text": detail.get("clean_processed_text", ""),
+                "latency_ms": int(detail.get("latency_ms", 0)),
             }
         )
     return base
@@ -138,6 +155,21 @@ def list_logs(
             [*params, page_size, offset],
         ).fetchall()
     return [_row_to_log(r) for r in rows], int(total)
+
+
+def update_log_detail(log_id: str, extra: Dict[str, Any]) -> None:
+    if not log_id or not extra:
+        return
+    with get_conn() as conn:
+        row = conn.execute("SELECT detail_json FROM detection_logs WHERE id = ?", (log_id,)).fetchone()
+        if not row:
+            return
+        detail = json.loads(row["detail_json"] or "{}")
+        detail.update(extra)
+        conn.execute(
+            "UPDATE detection_logs SET detail_json = ? WHERE id = ?",
+            (json.dumps(detail, ensure_ascii=False), log_id),
+        )
 
 
 def update_review_status(log_id: str, status: str, reviewer: str) -> Optional[Dict[str, Any]]:

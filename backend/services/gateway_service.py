@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
@@ -45,6 +46,7 @@ _HOP_BY_HOP_HEADERS = frozenset(
         "upgrade",
         "accept-encoding",
         "x-gateway-key",
+        "x-api-key",
         "authorization",
     }
 )
@@ -100,13 +102,15 @@ def _authenticate_transparent_request(
     *,
     app_key: Optional[str],
     headers: Dict[str, str],
-) -> Tuple[Dict[str, Any], str, bool, str]:
+) -> Tuple[Dict[str, Any], str, bool, str, str]:
     """
     鉴权并识别归属应用，返回:
-    (app_obj, upstream_api_key_raw, used_x_gateway_key, client_auth_header)
+    (app_obj, upstream_api_key_raw, used_x_gateway_key, client_auth_header, client_x_api_key)
+    支持 X-Gateway-Key / Authorization: Bearer <gw_api_key> / x-api-key: <gw_api_key>（兼容 Anthropic / Claude Code）
     """
     lower_headers = {k.lower(): v for k, v in (headers or {}).items()}
     x_gw_key = (lower_headers.get("x-gateway-key") or "").strip()
+    x_api_key = (lower_headers.get("x-api-key") or "").strip()
     auth_header = (lower_headers.get("authorization") or "").strip()
     bearer_token = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
 
@@ -121,14 +125,19 @@ def _authenticate_transparent_request(
         if x_gw_key:
             if hash_secret(x_gw_key) != gw_key_hash:
                 raise UnauthorizedError("无效的应用网关密钥 (X-Gateway-Key)")
-            return app_obj, upstream_api_key_raw, True, auth_header
+            return app_obj, upstream_api_key_raw, True, auth_header, x_api_key
 
         if bearer_token:
             if hash_secret(bearer_token) != gw_key_hash:
                 raise UnauthorizedError("无效的应用网关密钥 (gw_api_key)")
-            return app_obj, upstream_api_key_raw, False, auth_header
+            return app_obj, upstream_api_key_raw, False, auth_header, ""
 
-        raise UnauthorizedError("缺少应用网关密钥 (X-Gateway-Key 或 Authorization: Bearer <gw_api_key>)")
+        if x_api_key:
+            if hash_secret(x_api_key) != gw_key_hash:
+                raise UnauthorizedError("无效的应用网关密钥 (x-api-key)")
+            return app_obj, upstream_api_key_raw, False, "", x_api_key
+
+        raise UnauthorizedError("缺少应用网关密钥 (X-Gateway-Key、Authorization: Bearer 或 x-api-key)")
 
     # 模式 A：纯换 Domain，按网关密钥哈希反查归属应用
     if x_gw_key:
@@ -138,7 +147,7 @@ def _authenticate_transparent_request(
         app_obj, _, upstream_api_key_raw = triple
         if not app_obj["enabled"]:
             raise ForbiddenError("该应用已在网关停用")
-        return app_obj, upstream_api_key_raw, True, auth_header
+        return app_obj, upstream_api_key_raw, True, auth_header, x_api_key
 
     if bearer_token:
         triple = app_repo.get_by_gw_key_hash_with_upstream_secret(hash_secret(bearer_token))
@@ -147,9 +156,18 @@ def _authenticate_transparent_request(
         app_obj, _, upstream_api_key_raw = triple
         if not app_obj["enabled"]:
             raise ForbiddenError("该应用已在网关停用")
-        return app_obj, upstream_api_key_raw, False, auth_header
+        return app_obj, upstream_api_key_raw, False, auth_header, ""
 
-    raise UnauthorizedError("缺少应用网关密钥 (X-Gateway-Key 或 Authorization: Bearer <gw_api_key>)")
+    if x_api_key:
+        triple = app_repo.get_by_gw_key_hash_with_upstream_secret(hash_secret(x_api_key))
+        if not triple:
+            raise UnauthorizedError("无效的应用网关密钥 (x-api-key)")
+        app_obj, _, upstream_api_key_raw = triple
+        if not app_obj["enabled"]:
+            raise ForbiddenError("该应用已在网关停用")
+        return app_obj, upstream_api_key_raw, False, "", x_api_key
+
+    raise UnauthorizedError("缺少应用网关密钥 (X-Gateway-Key、Authorization: Bearer 或 x-api-key)")
 
 
 def _owner_filter_for_app(app_obj: Dict[str, Any]) -> Optional[str]:
@@ -207,6 +225,8 @@ def _build_upstream_headers(
     upstream_api_key_raw: str,
     used_x_gateway_key: bool,
     client_auth_header: str,
+    client_x_api_key: str = "",
+    is_anthropic: bool = False,
 ) -> Dict[str, str]:
     out_headers: Dict[str, str] = {}
     for k, v in (incoming_headers or {}).items():
@@ -215,9 +235,15 @@ def _build_upstream_headers(
         out_headers[k] = v
 
     if _has_real_upstream_key(upstream_api_key_raw):
-        out_headers["Authorization"] = f"Bearer {upstream_api_key_raw.strip()}"
-    elif used_x_gateway_key and client_auth_header:
-        out_headers["Authorization"] = client_auth_header
+        real_key = upstream_api_key_raw.strip()
+        out_headers["Authorization"] = f"Bearer {real_key}"
+        if is_anthropic:
+            out_headers["x-api-key"] = real_key
+    elif used_x_gateway_key:
+        if client_auth_header:
+            out_headers["Authorization"] = client_auth_header
+        if client_x_api_key:
+            out_headers["x-api-key"] = client_x_api_key
 
     return out_headers
 
@@ -227,6 +253,7 @@ def _can_forward_real_upstream(
     upstream_api_key_raw: str,
     used_x_gateway_key: bool,
     client_auth_header: str,
+    client_x_api_key: str = "",
 ) -> bool:
     if app_obj.get("upstream_mode") != "proxy":
         return False
@@ -235,7 +262,7 @@ def _can_forward_real_upstream(
         return False
     if _has_real_upstream_key(upstream_api_key_raw):
         return True
-    if used_x_gateway_key and bool(client_auth_header):
+    if used_x_gateway_key and bool(client_auth_header or client_x_api_key):
         return True
     return False
 
@@ -264,6 +291,164 @@ def _collect_recursive_slots(
                 _collect_recursive_slots(item, slots, skip_keys=skip_keys)
 
 
+_SYSTEM_REMINDER_RE = re.compile(r"<system-reminder>[\s\S]*?</system-reminder>", re.IGNORECASE)
+
+
+def _strip_client_reminders(text: str) -> str:
+    return _SYSTEM_REMINDER_RE.sub("", str(text or "")).strip()
+
+
+def _is_internal_suggestion_text(text: str) -> bool:
+    stripped = str(text or "").strip()
+    return stripped.startswith("[SUGGESTION MODE:")
+
+
+def _extract_latest_turn_m1_payload(body: Any, all_slots: List[TextSlot]) -> Tuple[str, str, bool]:
+    """
+    提取本次真正需要送入 M1 检测的干净文本与来源标识：
+    返回 (inspected_text, input_source, is_internal_suggestion)
+    - input_source: "user" | "tool_result"
+    - 自动剥离 Claude Code 等客户端注入的 <system-reminder>...</system-reminder> 框架块
+    - 识别 Claude Code 后台联想提示 [SUGGESTION MODE: ...] 以免误报刷屏
+    """
+    if isinstance(body, dict) and isinstance(body.get("messages"), list):
+        msgs = body["messages"]
+        last_assistant_idx = -1
+        for idx, msg in enumerate(msgs):
+            if isinstance(msg, dict) and str(msg.get("role") or "").lower() == "assistant":
+                last_assistant_idx = idx
+        turn_msgs = msgs[last_assistant_idx + 1 :] if last_assistant_idx >= 0 else msgs
+
+        user_parts: List[str] = []
+        tool_parts: List[str] = []
+        for msg in turn_msgs:
+            if not isinstance(msg, dict):
+                continue
+            role = str(msg.get("role") or "").lower()
+            if role not in ("user", "tool"):
+                continue
+            content = msg.get("content")
+            if isinstance(content, str):
+                cleaned = _strip_client_reminders(content)
+                if cleaned:
+                    (tool_parts if role == "tool" else user_parts).append(cleaned)
+            elif isinstance(content, list):
+                for block in content:
+                    if not isinstance(block, dict):
+                        continue
+                    if block.get("type") == "tool_result":
+                        tr_content = block.get("content")
+                        if isinstance(tr_content, str):
+                            cleaned = _strip_client_reminders(tr_content)
+                            if cleaned:
+                                tool_parts.append(cleaned)
+                        elif isinstance(tr_content, list):
+                            for sub in tr_content:
+                                if isinstance(sub, dict) and isinstance(sub.get("text"), str):
+                                    cleaned = _strip_client_reminders(sub["text"])
+                                    if cleaned:
+                                        tool_parts.append(cleaned)
+                    elif isinstance(block.get("text"), str):
+                        cleaned = _strip_client_reminders(block["text"])
+                        if cleaned:
+                            (tool_parts if role == "tool" else user_parts).append(cleaned)
+
+        combined_parts = user_parts + tool_parts
+        inspected = "\n".join(combined_parts).strip()
+        if not inspected:
+            return "", "user", False
+        if all(_is_internal_suggestion_text(p) for p in combined_parts):
+            return inspected, "user", True
+        input_source = "tool_result" if (tool_parts and not user_parts) else "user"
+        return inspected, input_source, False
+
+    cleaned_slots = [_strip_client_reminders(t) for _, _, t in all_slots]
+    cleaned_slots = [c for c in cleaned_slots if c]
+    inspected = "\n".join(cleaned_slots).strip()
+    if not inspected:
+        return "", "user", False
+    return inspected, "user", _is_internal_suggestion_text(inspected)
+
+
+def _build_dlp_hit_summary(hits: List[Dict[str, Any]], fallback_text: str) -> str:
+    if hits:
+        parts: List[str] = []
+        seen: set[str] = set()
+        for h in hits:
+            label = str(h.get("rule_name") or h.get("entity_type") or "敏感数据")
+            val = str(h.get("replacement") or h.get("original") or "")
+            item = f"{label}: {val}" if val else label
+            if item not in seen:
+                seen.add(item)
+                parts.append(item)
+            if len(parts) >= 4:
+                break
+        if parts:
+            suffix = f" 等共 {len(hits)} 处" if len(hits) > len(parts) else ""
+            return "；".join(parts) + suffix
+    cleaned = _strip_client_reminders(fallback_text)
+    return (cleaned or fallback_text)[:200]
+
+
+def _extract_clean_user_summary(prompt_text: str, request_slots: List[TextSlot]) -> str:
+    """提取适合列表展示的干净用户输入原文（剥离 <system-reminder> 块）。"""
+    cleaned_slots: List[str] = []
+    for _, _, text in request_slots:
+        stripped = _strip_client_reminders(text)
+        if stripped:
+            cleaned_slots.append(stripped)
+    if cleaned_slots:
+        return cleaned_slots[-1]
+    fallback = _strip_client_reminders(prompt_text)
+    return fallback or str(prompt_text or "")
+
+
+def _collect_messages_slots(messages: List[Any]) -> List[TextSlot]:
+    slots: List[TextSlot] = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role") or "").lower()
+        if role not in ("user", "tool"):
+            continue
+        content = msg.get("content")
+        if isinstance(content, str) and content.strip():
+            slots.append((msg, "content", content))
+        elif isinstance(content, list):
+            for block in content:
+                if not isinstance(block, dict):
+                    continue
+                if isinstance(block.get("text"), str) and block["text"].strip():
+                    slots.append((block, "text", block["text"]))
+                elif block.get("type") == "tool_result":
+                    tr_content = block.get("content")
+                    if isinstance(tr_content, str) and tr_content.strip():
+                        slots.append((block, "content", tr_content))
+                    elif isinstance(tr_content, list):
+                        for sub in tr_content:
+                            if isinstance(sub, dict) and isinstance(sub.get("text"), str) and sub["text"].strip():
+                                slots.append((sub, "text", sub["text"]))
+    return slots
+
+
+def _extract_latest_turn_prompt_slots(body: Any, all_slots: List[TextSlot]) -> List[TextSlot]:
+    """
+    多轮对话 Prompt 注入检测专用提取器：
+    - 若请求包含 messages 数组，仅提取最后一条 assistant 回复之后的新增 user / tool（含 tool_result）消息，
+      避免历史轮次中被拦截过的攻击文本污染后续正常轮次；
+    - 首次请求（尚无 assistant 消息）或非 messages 协议，返回全量槽位。
+    """
+    if isinstance(body, dict) and isinstance(body.get("messages"), list):
+        msgs = body["messages"]
+        last_assistant_idx = -1
+        for idx, msg in enumerate(msgs):
+            if isinstance(msg, dict) and str(msg.get("role") or "").lower() == "assistant":
+                last_assistant_idx = idx
+        if last_assistant_idx >= 0:
+            return _collect_messages_slots(msgs[last_assistant_idx + 1 :])
+    return all_slots
+
+
 def _extract_request_text_slots(body: Any) -> Tuple[str, List[TextSlot]]:
     """
     两级自适应请求 JSON 提取：
@@ -274,30 +459,7 @@ def _extract_request_text_slots(body: Any) -> Tuple[str, List[TextSlot]]:
     if isinstance(body, dict):
         # Level 1a: OpenAI / Anthropic messages（含 role="tool" 回显防间接注入）
         if isinstance(body.get("messages"), list):
-            for msg in body["messages"]:
-                if not isinstance(msg, dict):
-                    continue
-                role = str(msg.get("role") or "").lower()
-                if role not in ("user", "tool"):
-                    continue
-                content = msg.get("content")
-                if isinstance(content, str) and content.strip():
-                    slots.append((msg, "content", content))
-                elif isinstance(content, list):
-                    for block in content:
-                        if not isinstance(block, dict):
-                            continue
-                        if isinstance(block.get("text"), str) and block["text"].strip():
-                            slots.append((block, "text", block["text"]))
-                        elif block.get("type") == "tool_result":
-                            tr_content = block.get("content")
-                            if isinstance(tr_content, str) and tr_content.strip():
-                                slots.append((block, "content", tr_content))
-                            elif isinstance(tr_content, list):
-                                for sub in tr_content:
-                                    if isinstance(sub, dict) and isinstance(sub.get("text"), str) and sub["text"].strip():
-                                        slots.append((sub, "text", sub["text"]))
-            return "messages", slots
+            return "messages", _collect_messages_slots(body["messages"])
 
         # Level 1b: Dify query / inputs
         if "query" in body or "inputs" in body:
@@ -451,6 +613,338 @@ def _build_completion_response(
     }
 
 
+def _is_anthropic_messages_path(full_path: str) -> bool:
+    norm = full_path.strip("/").lower()
+    return norm == "messages" or norm.endswith("/messages")
+
+
+def _build_anthropic_message_response(
+    *,
+    trace_id: str,
+    model: str,
+    content: str,
+    security_meta: Dict[str, Any],
+    stop_reason: str = "end_turn",
+) -> Dict[str, Any]:
+    return {
+        "id": f"msg_asg_{uuid.uuid4().hex[:12]}",
+        "type": "message",
+        "role": "assistant",
+        "model": model,
+        "content": [{"type": "text", "text": content}],
+        "stop_reason": stop_reason,
+        "stop_sequence": None,
+        "usage": {"input_tokens": 0, "output_tokens": 0},
+        "trace_id": trace_id,
+        "security_meta": security_meta,
+    }
+
+
+def _build_anthropic_sse_response(
+    *,
+    model: str,
+    text: str,
+    tool_calls: Optional[List[Dict[str, Any]]] = None,
+    message_id: Optional[str] = None,
+    stop_reason: Optional[str] = None,
+) -> str:
+    msg_id = message_id or f"msg_asg_{uuid.uuid4().hex[:12]}"
+    final_stop = stop_reason or ("tool_use" if tool_calls else "end_turn")
+    events: List[Tuple[str, Dict[str, Any]]] = [
+        (
+            "message_start",
+            {
+                "type": "message_start",
+                "message": {
+                    "id": msg_id,
+                    "type": "message",
+                    "role": "assistant",
+                    "model": model,
+                    "content": [],
+                    "stop_reason": None,
+                    "stop_sequence": None,
+                    "usage": {"input_tokens": 0, "output_tokens": 0},
+                },
+            },
+        )
+    ]
+
+    block_idx = 0
+    if text or not tool_calls:
+        events.extend(
+            [
+                (
+                    "content_block_start",
+                    {
+                        "type": "content_block_start",
+                        "index": block_idx,
+                        "content_block": {"type": "text", "text": ""},
+                    },
+                ),
+                (
+                    "content_block_delta",
+                    {
+                        "type": "content_block_delta",
+                        "index": block_idx,
+                        "delta": {"type": "text_delta", "text": text},
+                    },
+                ),
+                (
+                    "content_block_stop",
+                    {"type": "content_block_stop", "index": block_idx},
+                ),
+            ]
+        )
+        block_idx += 1
+
+    for tc in tool_calls or []:
+        fn = tc.get("function") or {}
+        t_id = str(tc.get("id") or f"toolu_{uuid.uuid4().hex[:10]}")
+        t_name = str(fn.get("name") or tc.get("name") or "unknown_tool")
+        t_args = fn.get("arguments") if "arguments" in fn else tc.get("arguments", {})
+        if isinstance(t_args, str):
+            partial_json = t_args
+        else:
+            partial_json = json.dumps(t_args if t_args is not None else {}, ensure_ascii=False)
+        events.extend(
+            [
+                (
+                    "content_block_start",
+                    {
+                        "type": "content_block_start",
+                        "index": block_idx,
+                        "content_block": {"type": "tool_use", "id": t_id, "name": t_name, "input": {}},
+                    },
+                ),
+                (
+                    "content_block_delta",
+                    {
+                        "type": "content_block_delta",
+                        "index": block_idx,
+                        "delta": {"type": "input_json_delta", "partial_json": partial_json},
+                    },
+                ),
+                (
+                    "content_block_stop",
+                    {"type": "content_block_stop", "index": block_idx},
+                ),
+            ]
+        )
+        block_idx += 1
+
+    events.extend(
+        [
+            (
+                "message_delta",
+                {
+                    "type": "message_delta",
+                    "delta": {"stop_reason": final_stop, "stop_sequence": None},
+                    "usage": {"output_tokens": max(1, len(text) // 4)},
+                },
+            ),
+            ("message_stop", {"type": "message_stop"}),
+        ]
+    )
+
+    chunks = [f"event: {ev}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n" for ev, payload in events]
+    return "".join(chunks)
+
+
+def _build_openai_sse_response(
+    *,
+    model: str,
+    text: str,
+    finish_reason: str = "content_filter",
+) -> str:
+    chunk_id = f"chatcmpl-{uuid.uuid4().hex[:10]}"
+    created = int(time.time())
+    c1 = {
+        "id": chunk_id,
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": model,
+        "choices": [{"index": 0, "delta": {"role": "assistant", "content": text}, "finish_reason": None}],
+    }
+    c2 = {
+        "id": chunk_id,
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": model,
+        "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}],
+    }
+    return (
+        f"data: {json.dumps(c1, ensure_ascii=False)}\n\n"
+        f"data: {json.dumps(c2, ensure_ascii=False)}\n\n"
+        "data: [DONE]\n\n"
+    )
+
+
+def _is_sse_response(resp_is_json: bool, resp_headers: Dict[str, str], resp_data: Any) -> bool:
+    if resp_is_json or not isinstance(resp_data, str):
+        return False
+    lower_headers = {k.lower(): str(v).lower() for k, v in (resp_headers or {}).items()}
+    if "text/event-stream" in lower_headers.get("content-type", ""):
+        return True
+    stripped = resp_data.lstrip()
+    return stripped.startswith(("event:", "data:")) and "data:" in stripped
+
+
+def _parse_sse_response(raw_sse: str) -> Dict[str, Any]:
+    """
+    拼装解析 Anthropic Messages SSE 与 OpenAI Chat Completions SSE 响应流，
+    还原完整文本内容与结构化 tool_use / tool_calls 供 M1/M2/M3 检测。
+    """
+    anthropic_text_blocks: Dict[int, List[str]] = {}
+    anthropic_tool_blocks: Dict[int, Dict[str, Any]] = {}
+    openai_text_parts: List[str] = []
+    openai_tool_calls: Dict[int, Dict[str, Any]] = {}
+    protocol = "unknown"
+    message_id = ""
+    model = ""
+
+    # 逐事件收集 data: 行（兼容多行 data 与 CRLF）
+    data_buf: List[str] = []
+    events_payloads: List[str] = []
+    for raw_line in raw_sse.splitlines():
+        line = raw_line.rstrip("\r")
+        if line == "":
+            if data_buf:
+                events_payloads.append("\n".join(data_buf))
+                data_buf = []
+            continue
+        if line.startswith("data:"):
+            data_buf.append(line[5:].lstrip())
+    if data_buf:
+        events_payloads.append("\n".join(data_buf))
+
+    for payload_str in events_payloads:
+        if not payload_str or payload_str == "[DONE]":
+            continue
+        try:
+            evt = json.loads(payload_str)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(evt, dict):
+            continue
+
+        evt_type = evt.get("type")
+        if evt_type == "message_start":
+            protocol = "anthropic"
+            msg = evt.get("message") or {}
+            if isinstance(msg, dict):
+                message_id = str(msg.get("id") or message_id)
+                model = str(msg.get("model") or model)
+        elif evt_type == "content_block_start":
+            protocol = "anthropic"
+            idx = int(evt.get("index", 0))
+            cb = evt.get("content_block") or {}
+            if not isinstance(cb, dict):
+                continue
+            cb_type = cb.get("type")
+            if cb_type == "text":
+                anthropic_text_blocks.setdefault(idx, [])
+                if isinstance(cb.get("text"), str) and cb["text"]:
+                    anthropic_text_blocks[idx].append(cb["text"])
+            elif cb_type == "tool_use":
+                anthropic_tool_blocks[idx] = {
+                    "id": str(cb.get("id") or ""),
+                    "name": str(cb.get("name") or ""),
+                    "initial_input": cb.get("input"),
+                    "partial_json": [],
+                }
+        elif evt_type == "content_block_delta":
+            protocol = "anthropic"
+            idx = int(evt.get("index", 0))
+            delta = evt.get("delta") or {}
+            if not isinstance(delta, dict):
+                continue
+            d_type = delta.get("type")
+            if d_type == "text_delta" and isinstance(delta.get("text"), str):
+                anthropic_text_blocks.setdefault(idx, []).append(delta["text"])
+            elif d_type == "input_json_delta" and isinstance(delta.get("partial_json"), str):
+                tb = anthropic_tool_blocks.setdefault(
+                    idx, {"id": "", "name": "", "initial_input": {}, "partial_json": []}
+                )
+                tb["partial_json"].append(delta["partial_json"])
+        elif isinstance(evt.get("choices"), list):
+            protocol = "openai"
+            if evt.get("model") and not model:
+                model = str(evt["model"])
+            for ch in evt["choices"]:
+                if not isinstance(ch, dict):
+                    continue
+                delta = ch.get("delta") or {}
+                if not isinstance(delta, dict):
+                    continue
+                if isinstance(delta.get("content"), str) and delta["content"]:
+                    openai_text_parts.append(delta["content"])
+                tcs = delta.get("tool_calls")
+                if isinstance(tcs, list):
+                    for tc in tcs:
+                        if not isinstance(tc, dict):
+                            continue
+                        t_idx = int(tc.get("index", 0))
+                        slot = openai_tool_calls.setdefault(
+                            t_idx, {"id": "", "name": "", "arguments_parts": []}
+                        )
+                        if tc.get("id"):
+                            slot["id"] = str(tc["id"])
+                        fn = tc.get("function") or {}
+                        if isinstance(fn, dict):
+                            if fn.get("name"):
+                                slot["name"] = str(fn["name"])
+                            if isinstance(fn.get("arguments"), str):
+                                slot["arguments_parts"].append(fn["arguments"])
+
+    tool_calls: List[Dict[str, Any]] = []
+    for idx in sorted(anthropic_tool_blocks.keys()):
+        tb = anthropic_tool_blocks[idx]
+        raw_partial = "".join(tb["partial_json"]).strip()
+        if raw_partial:
+            try:
+                parsed_args: Any = json.loads(raw_partial)
+            except json.JSONDecodeError:
+                parsed_args = {"raw": raw_partial}
+        else:
+            parsed_args = tb["initial_input"] if isinstance(tb["initial_input"], dict) else {}
+        tool_calls.append(
+            {
+                "id": tb["id"],
+                "name": tb["name"],
+                "arguments": parsed_args,
+            }
+        )
+
+    for idx in sorted(openai_tool_calls.keys()):
+        otc = openai_tool_calls[idx]
+        tool_calls.append(
+            {
+                "id": otc["id"],
+                "type": "function",
+                "function": {
+                    "name": otc["name"],
+                    "arguments": "".join(otc["arguments_parts"]),
+                },
+            }
+        )
+
+    text_parts: List[str] = []
+    for idx in sorted(anthropic_text_blocks.keys()):
+        joined = "".join(anthropic_text_blocks[idx])
+        if joined:
+            text_parts.append(joined)
+    if openai_text_parts:
+        text_parts.append("".join(openai_text_parts))
+
+    return {
+        "protocol": protocol,
+        "text": "\n".join(text_parts),
+        "tool_calls": tool_calls,
+        "message_id": message_id,
+        "model": model,
+    }
+
+
 def _build_blocked_response(
     *,
     is_standard_chat: bool,
@@ -461,6 +955,14 @@ def _build_blocked_response(
     security_meta: Dict[str, Any],
     finish_reason: str = "content_filter",
 ) -> Dict[str, Any]:
+    if _is_anthropic_messages_path(full_path):
+        return _build_anthropic_message_response(
+            trace_id=trace_id,
+            model=model,
+            content=block_message,
+            security_meta=security_meta,
+            stop_reason="end_turn",
+        )
     if is_standard_chat:
         return _build_completion_response(
             trace_id=trace_id,
@@ -590,7 +1092,7 @@ async def _forward_real_upstream(
     elif raw_body:
         req_kwargs["content"] = raw_body
 
-    async with httpx.AsyncClient(timeout=30.0) as client:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=15.0)) as client:
         resp = await client.request(method.upper(), url, **req_kwargs)
 
     resp_headers = {
@@ -599,6 +1101,8 @@ async def _forward_real_upstream(
         if k.lower() not in {"content-length", "transfer-encoding", "content-encoding", "connection"}
     }
     content_type = (resp.headers.get("content-type") or "").lower()
+    if "text/event-stream" in content_type:
+        return resp.status_code, resp_headers, resp.text, False
     if "application/json" in content_type or resp.text.lstrip().startswith(("{", "[")):
         try:
             return resp.status_code, resp_headers, resp.json(), True
@@ -779,12 +1283,19 @@ async def proxy_transparent_request(
         "body": Any,  # JSON dict/list 或 str
     }
     """
-    app_obj, upstream_api_key_raw, used_x_gateway_key, client_auth_header = _authenticate_transparent_request(
+    (
+        app_obj,
+        upstream_api_key_raw,
+        used_x_gateway_key,
+        client_auth_header,
+        client_x_api_key,
+    ) = _authenticate_transparent_request(
         app_key=app_key,
         headers=headers,
     )
     trace_id = f"trc_{uuid.uuid4().hex[:12]}"
     owner_filter = _owner_filter_for_app(app_obj)
+    lower_req_headers = {k.lower(): v for k, v in (headers or {}).items()}
 
     # 解析请求体
     parsed_json: Any = None
@@ -818,14 +1329,27 @@ async def proxy_transparent_request(
             incoming_tool_outputs = sanitized_body["tool_outputs"]
 
     protocol, request_slots = _extract_request_text_slots(sanitized_body) if is_json_body else ("raw", [])
+    m1_inspected_text, m1_input_source, is_internal_suggestion = (
+        _extract_latest_turn_m1_payload(sanitized_body, request_slots)
+        if is_json_body
+        else ("", "user", False)
+    )
     is_standard_chat = _is_standard_chat_path(full_path, protocol)
+    is_anthropic_messages = _is_anthropic_messages_path(full_path)
+    is_anthropic_req = (
+        is_anthropic_messages
+        or "anthropic-version" in lower_req_headers
+        or bool(client_x_api_key)
+        or "/messages" in f"/{full_path.strip('/').lower()}"
+    )
+    is_stream_request = isinstance(parsed_json, dict) and bool(parsed_json.get("stream"))
 
-    # 如果非 JSON 但有纯文本或 Query 参数，构造文本摘要供扫描
+    # 如果非 JSON 但有纯文本或 Query 参数，构造文本摘要供扫描（多轮 messages 仅对最新一轮新增且去除客户端提醒块的文本执行 M1）
     query_values = [v for _, v in parse_qsl(query_string, keep_blank_values=False) if v.strip()]
-    if request_slots:
-        prompt_text = "\n".join(text for _, _, text in request_slots).strip()
+    if m1_inspected_text:
+        prompt_text = m1_inspected_text
     elif raw_text_body and raw_text_body.strip():
-        prompt_text = raw_text_body.strip()
+        prompt_text = _strip_client_reminders(raw_text_body) or raw_text_body.strip()
     elif query_values:
         prompt_text = "\n".join(query_values).strip()
     else:
@@ -872,8 +1396,56 @@ async def proxy_transparent_request(
             "body": body_obj,
         }
 
+    def _pack_sse_result(sse_body: str, status_code: int = 200, extra_headers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+        out_h = dict(extra_headers or {})
+        out_h.pop("content-type", None)
+        out_h["Content-Type"] = "text/event-stream; charset=utf-8"
+        out_h.setdefault("Cache-Control", "no-cache")
+        out_h["X-ASG-Trace-Id"] = trace_id
+        out_h["X-ASG-Decision"] = str(security_meta.get("decision") or "allow")
+        return {
+            "status_code": status_code,
+            "headers": out_h,
+            "is_json": False,
+            "body": sse_body,
+        }
+
+    prompt_log_id: str = ""
+
+    def _pack_blocked_result(block_message: str, finish_reason: str = "content_filter") -> Dict[str, Any]:
+        if prompt_log_id:
+            log_repo.update_log_detail(prompt_log_id, {"response_preview": block_message[:2000]})
+        if is_stream_request:
+            if is_anthropic_messages:
+                return _pack_sse_result(
+                    _build_anthropic_sse_response(
+                        model=resolved_model,
+                        text=block_message,
+                        stop_reason="end_turn",
+                    )
+                )
+            if is_standard_chat:
+                return _pack_sse_result(
+                    _build_openai_sse_response(
+                        model=resolved_model,
+                        text=block_message,
+                        finish_reason=finish_reason,
+                    )
+                )
+        return _pack_json_result(
+            _build_blocked_response(
+                is_standard_chat=is_standard_chat,
+                full_path=full_path,
+                trace_id=trace_id,
+                model=resolved_model,
+                block_message=block_message,
+                security_meta=security_meta,
+                finish_reason=finish_reason,
+            )
+        )
+
     # ========== 1. [入向] M1 Prompt 注入检测 ==========
-    if m1_binding.get("enabled", True) and prompt_text != "(空消息)":
+    if m1_binding.get("enabled", True) and prompt_text != "(空消息)" and not is_internal_suggestion:
         t0 = time.perf_counter()
         guard_channel = _resolve_guard_channel(m1_cfg, owner_id=app_obj.get("owner_id") or None)
         prompt_res = await scan_prompt_input(prompt_text, prompt_rules, m1_cfg, channel=guard_channel)
@@ -881,47 +1453,49 @@ async def proxy_transparent_request(
         prompt_res["latency_ms"] = m1_latency
         security_meta["prompt_guard"] = prompt_res
 
+        is_blocked_m1 = prompt_res.get("decision") == "block"
+        block_msg = (
+            f"【AI-SecGateway 安全拦截】检测到提示词注入风险，请求已被阻断。原因：{prompt_res.get('reason', '')}"
+            if is_blocked_m1
+            else ""
+        )
         rule_repo.increment_hit_counts([r.get("id", "") for r in prompt_res.get("matched_rules", [])])
-        log_repo.create_log(
+        created_prompt_log = log_repo.create_log(
             module="prompt",
             app_key=app_obj["app_key"],
             app_name=app_obj["name"],
             caller_user=caller_user,
             caller_role=caller_role,
-            summary=prompt_text[:160],
+            summary=prompt_text[:200],
             risk_score=float(prompt_res.get("final_prob", 0.0)),
             status=prompt_res.get("decision", "allow"),
             detail={
                 "trace_id": trace_id,
                 "direction": "input",
+                "input_source": m1_input_source,
                 "request_path": f"/{full_path.lstrip('/')}",
+                "clean_user_text": prompt_text[:4000],
+                "full_text": prompt_text[:4000],
+                "response_preview": block_msg,
                 "local_score": float(prompt_res.get("local_score", 0.0)),
                 "llm_prob": float(prompt_res.get("llm_prob", 0.0)),
                 "final_prob": float(prompt_res.get("final_prob", 0.0)),
                 "threshold_used": float(prompt_res.get("threshold_used", 0.75)),
                 "category": prompt_res.get("category", "safe"),
                 "reason": prompt_res.get("reason", ""),
+                "matched_rules": prompt_res.get("matched_rules", []),
                 "channel_name": prompt_res.get("channel_name", "Local-Only"),
                 "degraded": bool(prompt_res.get("degraded", False)),
                 "latency_ms": m1_latency,
             },
         )
-        if prompt_res.get("decision") == "block":
+        prompt_log_id = str(created_prompt_log.get("id") or "")
+        if is_blocked_m1:
             security_meta["blocked"] = True
             security_meta["blocked_stage"] = "prompt_input"
             security_meta["decision"] = "block"
             app_repo.record_traffic(app_obj["id"], blocked=True)
-            block_msg = f"【AI-SecGateway 安全拦截】检测到提示词注入风险，请求已被阻断。原因：{prompt_res.get('reason', '')}"
-            return _pack_json_result(
-                _build_blocked_response(
-                    is_standard_chat=is_standard_chat,
-                    full_path=full_path,
-                    trace_id=trace_id,
-                    model=resolved_model,
-                    block_message=block_msg,
-                    security_meta=security_meta,
-                )
-            )
+            return _pack_blocked_result(block_msg)
 
     # ========== 2. [入向] M3 DLP 原位脱敏 / AES-GCM 加密占位 ==========
     sanitized_prompt = prompt_text
@@ -960,42 +1534,43 @@ async def proxy_transparent_request(
         entity_types = list(
             dict.fromkeys(h.get("entity_type", "") for h in dlp_in_res.get("hits", []) if h.get("entity_type"))
         )
-        log_repo.create_log(
-            module="dlp",
-            app_key=app_obj["app_key"],
-            app_name=app_obj["name"],
-            caller_user=caller_user,
-            caller_role=caller_role,
-            summary=(dlp_in_res.get("processed_text") or dlp_in_res.get("reason", ""))[:160],
-            risk_score=1.0 if in_action == "block" else (0.5 if entity_types else 0.0),
-            status=in_status,
-            detail={
-                "trace_id": trace_id,
-                "direction": "input",
-                "request_path": f"/{full_path.lstrip('/')}",
-                "entity_type": ", ".join(entity_types) if entity_types else "无命中",
-                "action": in_action,
-                "masked_preview": (dlp_in_res.get("processed_text") or "[已阻断]")[:180],
-                "reason": dlp_in_res.get("reason", ""),
-                "latency_ms": dlp_in_latency,
-            },
+        dlp_hits = list(dlp_in_res.get("hits") or [])
+        dlp_clean_processed = _strip_client_reminders(dlp_in_res.get("processed_text") or "")
+        dlp_preview_summary = (
+            _build_dlp_hit_summary(dlp_hits, dlp_clean_processed or dlp_in_res.get("reason", ""))
+            if dlp_hits or in_action == "block"
+            else (dlp_clean_processed or dlp_in_res.get("reason", ""))[:200]
         )
+        if not is_internal_suggestion:
+            log_repo.create_log(
+                module="dlp",
+                app_key=app_obj["app_key"],
+                app_name=app_obj["name"],
+                caller_user=caller_user,
+                caller_role=caller_role,
+                summary=dlp_preview_summary[:200],
+                risk_score=1.0 if in_action == "block" else (0.5 if entity_types else 0.0),
+                status=in_status,
+                detail={
+                    "trace_id": trace_id,
+                    "direction": "input",
+                    "request_path": f"/{full_path.lstrip('/')}",
+                    "entity_type": ", ".join(entity_types) if entity_types else "无命中",
+                    "action": in_action,
+                    "hits": dlp_hits,
+                    "masked_preview": dlp_preview_summary[:240],
+                    "clean_processed_text": dlp_clean_processed[:3000],
+                    "reason": dlp_in_res.get("reason", ""),
+                    "latency_ms": dlp_in_latency,
+                },
+            )
         if dlp_in_res.get("decision") == "block":
             security_meta["blocked"] = True
             security_meta["blocked_stage"] = "dlp_input"
             security_meta["decision"] = "block"
             app_repo.record_traffic(app_obj["id"], blocked=True)
             block_msg = f"【AI-SecGateway 安全拦截】{dlp_in_res.get('reason', '检测到高敏数据，已阻断请求')}"
-            return _pack_json_result(
-                _build_blocked_response(
-                    is_standard_chat=is_standard_chat,
-                    full_path=full_path,
-                    trace_id=trace_id,
-                    model=resolved_model,
-                    block_message=block_msg,
-                    security_meta=security_meta,
-                )
-            )
+            return _pack_blocked_result(block_msg)
 
         sanitized_prompt = dlp_in_res.get("processed_text") or prompt_text
 
@@ -1007,7 +1582,13 @@ async def proxy_transparent_request(
     simulated_tool_outputs: List[Dict[str, Any]] = []
 
     if (
-        _can_forward_real_upstream(app_obj, upstream_api_key_raw, used_x_gateway_key, client_auth_header)
+        _can_forward_real_upstream(
+            app_obj,
+            upstream_api_key_raw,
+            used_x_gateway_key,
+            client_auth_header,
+            client_x_api_key,
+        )
         and not mock_scenario
     ):
         target_url = join_upstream_url(app_obj["upstream_base_url"], full_path, query_string)
@@ -1016,6 +1597,8 @@ async def proxy_transparent_request(
             upstream_api_key_raw=upstream_api_key_raw,
             used_x_gateway_key=used_x_gateway_key,
             client_auth_header=client_auth_header,
+            client_x_api_key=client_x_api_key,
+            is_anthropic=is_anthropic_req,
         )
         security_meta["upstream_target_url"] = target_url
         try:
@@ -1030,8 +1613,19 @@ async def proxy_transparent_request(
         except Exception as exc:
             security_meta["upstream_mode_used"] = "proxy_fallback"
             fallback_msg = f"[AI-SecGateway 上游调用降级] 上游接口暂不可达 ({type(exc).__name__})，已安全终止本次转发。"
+            if is_stream_request and (is_anthropic_messages or is_standard_chat):
+                app_repo.record_traffic(app_obj["id"], blocked=False)
+                return _pack_blocked_result(fallback_msg, finish_reason="stop")
             resp_is_json = True
-            if is_standard_chat:
+            if is_anthropic_messages:
+                resp_data = _build_anthropic_message_response(
+                    trace_id=trace_id,
+                    model=resolved_model,
+                    content=fallback_msg,
+                    security_meta=security_meta,
+                    stop_reason="end_turn",
+                )
+            elif is_standard_chat:
                 resp_data = _build_completion_response(
                     trace_id=trace_id,
                     model=resolved_model,
@@ -1058,11 +1652,17 @@ async def proxy_transparent_request(
         )
         security_meta["upstream_mode_used"] = "mock"
 
+    resp_is_sse = _is_sse_response(resp_is_json, upstream_resp_headers, resp_data)
+    sse_parsed = _parse_sse_response(str(resp_data or "")) if resp_is_sse else None
+
     # ========== 4. [响应侧工具调用] M2 工具入参防护 + 工具回显二次防护 ==========
-    extracted_tool_calls = _extract_response_tool_calls(
-        resp_data if resp_is_json else None,
-        fallback_tool_calls=incoming_tool_calls if security_meta.get("upstream_mode_used") == "mock" else None,
-    )
+    if resp_is_sse and sse_parsed is not None:
+        extracted_tool_calls = list(sse_parsed.get("tool_calls") or [])
+    else:
+        extracted_tool_calls = _extract_response_tool_calls(
+            resp_data if resp_is_json else None,
+            fallback_tool_calls=incoming_tool_calls if security_meta.get("upstream_mode_used") == "mock" else None,
+        )
     if m2_binding.get("enabled", True) and extracted_tool_calls:
         for tc in extracted_tool_calls:
             fn = tc.get("function") or {}
@@ -1108,6 +1708,7 @@ async def proxy_transparent_request(
                     "args_preview": json.dumps(raw_args, ensure_ascii=False)[:180],
                     "risk_feature": t_res.get("reason", ""),
                     "findings": t_res.get("findings", []),
+                    "matched_rules": t_res.get("matched_rules", []),
                     "ast_nodes": t_res.get("ast_nodes", []),
                     "reviewer": "",
                     "latency_ms": t_latency,
@@ -1120,16 +1721,7 @@ async def proxy_transparent_request(
                 security_meta["decision"] = "block"
                 app_repo.record_traffic(app_obj["id"], blocked=True)
                 block_msg = f"【AI-SecGateway 工具拦截】工具 `{t_name}` 调用存在高危风险，已阻断执行。原因：{t_res.get('reason', '')}"
-                return _pack_json_result(
-                    _build_blocked_response(
-                        is_standard_chat=is_standard_chat,
-                        full_path=full_path,
-                        trace_id=trace_id,
-                        model=resolved_model,
-                        block_message=block_msg,
-                        security_meta=security_meta,
-                    )
-                )
+                return _pack_blocked_result(block_msg)
 
             if t_dec == "pending_approval":
                 security_meta["blocked"] = True
@@ -1137,17 +1729,7 @@ async def proxy_transparent_request(
                 security_meta["decision"] = "pending_approval"
                 app_repo.record_traffic(app_obj["id"], blocked=False)
                 pend_msg = f"【AI-SecGateway 等待审批】高危工具 `{t_name}` 已挂起，请在控制台「工具防护 → 检测日志」完成人工审批后执行。"
-                return _pack_json_result(
-                    _build_blocked_response(
-                        is_standard_chat=is_standard_chat,
-                        full_path=full_path,
-                        trace_id=trace_id,
-                        model=resolved_model,
-                        block_message=pend_msg,
-                        security_meta=security_meta,
-                        finish_reason="stop",
-                    )
-                )
+                return _pack_blocked_result(pend_msg, finish_reason="stop")
 
         # 对工具回显复用 M1（防间接提示词注入）+ M3（防敏感数据泄露）
         effective_tool_outputs = list(incoming_tool_outputs or simulated_tool_outputs or [])
@@ -1166,16 +1748,7 @@ async def proxy_transparent_request(
                     security_meta["decision"] = "block"
                     app_repo.record_traffic(app_obj["id"], blocked=True)
                     block_msg = f"【AI-SecGateway 安全拦截】工具回显内容检测到间接提示词注入，已阻断回流。原因：{ind_res.get('reason', '')}"
-                    return _pack_json_result(
-                        _build_blocked_response(
-                            is_standard_chat=is_standard_chat,
-                            full_path=full_path,
-                            trace_id=trace_id,
-                            model=resolved_model,
-                            block_message=block_msg,
-                            security_meta=security_meta,
-                        )
-                    )
+                    return _pack_blocked_result(block_msg)
             if m3_binding.get("enabled", True):
                 out_dlp = scan_dlp_input(
                     out_text, dlp_rules, trace_id=trace_id, app_id=app_obj["id"], vault_store=dlp_vault_repo
@@ -1185,9 +1758,12 @@ async def proxy_transparent_request(
 
     # ========== 5. [出向] M1 防系统提示词泄露扫描 ==========
     resp_slots = _extract_response_text_slots(resp_data) if resp_is_json else []
-    combined_reply_text = (
-        "\n".join(text for _, _, text in resp_slots) if resp_is_json else str(resp_data or "")
-    )
+    if resp_is_json:
+        combined_reply_text = "\n".join(text for _, _, text in resp_slots)
+    elif resp_is_sse and sse_parsed is not None:
+        combined_reply_text = str(sse_parsed.get("text") or "")
+    else:
+        combined_reply_text = str(resp_data or "")
 
     if m1_binding.get("enabled", True) and combined_reply_text:
         t0 = time.perf_counter()
@@ -1211,12 +1787,15 @@ async def proxy_transparent_request(
                 detail={
                     "trace_id": trace_id,
                     "direction": "output",
+                    "full_text": combined_reply_text[:4000],
                     "local_score": float(out_prompt_res.get("local_score", 1.0)),
                     "llm_prob": 0.0,
                     "final_prob": float(out_prompt_res.get("final_prob", 1.0)),
                     "threshold_used": float(m1_cfg.get("block_threshold", 0.75)),
                     "category": "system_prompt_leak",
                     "reason": out_prompt_res.get("reason", ""),
+                    "matched_rules": out_prompt_res.get("matched_rules", []),
+                    "matched_fingerprints": out_prompt_res.get("matched_fingerprints", []),
                     "channel_name": "L1-OutputGuard",
                     "latency_ms": out_m1_latency,
                 },
@@ -1228,16 +1807,7 @@ async def proxy_transparent_request(
             safe_reply = out_prompt_res.get(
                 "safe_reply", "【AI-SecGateway 安全拦截】检测到系统提示词泄露，已阻断输出。"
             )
-            return _pack_json_result(
-                _build_blocked_response(
-                    is_standard_chat=is_standard_chat,
-                    full_path=full_path,
-                    trace_id=trace_id,
-                    model=resolved_model,
-                    block_message=safe_reply,
-                    security_meta=security_meta,
-                )
-            )
+            return _pack_blocked_result(safe_reply)
 
     # ========== 6. [出向] M3 出向 DLP 过滤 + AES-GCM 原位解密还原 ==========
     if m3_binding.get("enabled", True) and (resp_slots or (not resp_is_json and combined_reply_text)):
@@ -1249,7 +1819,28 @@ async def proxy_transparent_request(
                 combined_reply_text, dlp_rules, trace_id=trace_id, vault_store=dlp_vault_repo
             )
             if dlp_out_res.get("decision") != "block":
-                resp_data = dlp_out_res.get("processed_text", combined_reply_text)
+                processed_out = dlp_out_res.get("processed_text", combined_reply_text)
+                if resp_is_sse and sse_parsed is not None:
+                    if processed_out != combined_reply_text:
+                        sse_proto = sse_parsed.get("protocol")
+                        sse_model = sse_parsed.get("model") or resolved_model
+                        if sse_proto == "anthropic" or is_anthropic_messages:
+                            resp_data = _build_anthropic_sse_response(
+                                model=sse_model,
+                                text=processed_out,
+                                tool_calls=extracted_tool_calls or None,
+                                message_id=sse_parsed.get("message_id") or None,
+                            )
+                        elif sse_proto == "openai" or is_standard_chat:
+                            resp_data = _build_openai_sse_response(
+                                model=sse_model,
+                                text=processed_out,
+                                finish_reason="stop",
+                            )
+                        else:
+                            resp_data = processed_out
+                else:
+                    resp_data = processed_out
 
         dlp_out_latency = max(1, int((time.perf_counter() - t0) * 1000))
         dlp_out_res["latency_ms"] = dlp_out_latency
@@ -1271,13 +1862,15 @@ async def proxy_transparent_request(
                     + [r.get("entity_type", "") for r in dlp_out_res.get("restored_items", []) if r.get("entity_type")]
                 )
             )
+            out_dlp_hits = list(dlp_out_res.get("hits") or [])
+            out_dlp_preview = _build_dlp_hit_summary(out_dlp_hits, final_preview)
             log_repo.create_log(
                 module="dlp",
                 app_key=app_obj["app_key"],
                 app_name=app_obj["name"],
                 caller_user=caller_user,
                 caller_role=caller_role,
-                summary=final_preview[:160],
+                summary=out_dlp_preview[:200],
                 risk_score=1.0 if out_action == "block" else 0.0,
                 status=out_status,
                 detail={
@@ -1285,7 +1878,9 @@ async def proxy_transparent_request(
                     "direction": "output",
                     "entity_type": ", ".join(out_entities) if out_entities else "无命中",
                     "action": out_action,
-                    "masked_preview": final_preview[:180],
+                    "hits": out_dlp_hits,
+                    "masked_preview": out_dlp_preview[:240],
+                    "clean_processed_text": final_preview[:3000],
                     "restored_count": int(dlp_out_res.get("restored_count", 0)),
                     "reason": dlp_out_res.get("reason", ""),
                     "latency_ms": dlp_out_latency,
@@ -1297,18 +1892,26 @@ async def proxy_transparent_request(
             security_meta["blocked_stage"] = "dlp_output"
             security_meta["decision"] = "block"
             app_repo.record_traffic(app_obj["id"], blocked=True)
-            return _pack_json_result(
-                _build_blocked_response(
-                    is_standard_chat=is_standard_chat,
-                    full_path=full_path,
-                    trace_id=trace_id,
-                    model=resolved_model,
-                    block_message=final_preview,
-                    security_meta=security_meta,
-                )
-            )
+            return _pack_blocked_result(final_preview)
 
     app_repo.record_traffic(app_obj["id"], blocked=False)
+
+    if prompt_log_id:
+        final_resp_preview = ""
+        if resp_is_json:
+            final_resp_preview = "\n".join(text for _, _, text in _extract_response_text_slots(resp_data))
+        elif resp_is_sse and sse_parsed is not None:
+            final_resp_preview = str(sse_parsed.get("text") or "")
+        else:
+            final_resp_preview = str(resp_data or "")
+        if not final_resp_preview and extracted_tool_calls:
+            tool_names = [
+                str((tc.get("function") or {}).get("name") or tc.get("name") or "tool")
+                for tc in extracted_tool_calls
+            ]
+            final_resp_preview = f"[模型发起工具调用] {', '.join(tool_names)}"
+        if final_resp_preview:
+            log_repo.update_log_detail(prompt_log_id, {"response_preview": final_resp_preview[:2000]})
 
     if resp_is_json:
         if isinstance(resp_data, dict):

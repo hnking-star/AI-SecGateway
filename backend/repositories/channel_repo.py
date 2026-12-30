@@ -35,6 +35,7 @@ def _row_to_channel(row: sqlite3.Row, include_secret: bool = False) -> Dict[str,
         "last_latency_ms": int(row["last_latency_ms"]),
         "last_tested_at": row["last_tested_at"],
         "description": row["description"],
+        "system_prompt": (row["system_prompt"] or "") if "system_prompt" in keys else "",
     }
     if include_secret:
         data["api_key"] = row["api_key_raw"] if "api_key_raw" in keys else ""
@@ -127,14 +128,15 @@ def create_channel(
     timeout_ms: int,
     enabled: bool,
     description: str,
+    system_prompt: str = "",
 ) -> Dict[str, Any]:
     cid = gen_id("ch")
     ts = now_str()
     with get_conn() as conn:
         conn.execute(
             """
-            INSERT INTO guard_channels (id, owner_id, name, provider, base_url, api_key_masked, api_key_raw, model_name, priority, timeout_ms, enabled, health_status, last_latency_ms, last_tested_at, description, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'healthy', 130, ?, ?, ?)
+            INSERT INTO guard_channels (id, owner_id, name, provider, base_url, api_key_masked, api_key_raw, model_name, priority, timeout_ms, enabled, health_status, last_latency_ms, last_tested_at, description, system_prompt, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'healthy', 130, ?, ?, ?, ?)
             """,
             (
                 cid,
@@ -150,6 +152,7 @@ def create_channel(
                 1 if enabled else 0,
                 ts,
                 description,
+                system_prompt,
                 ts,
             ),
         )
@@ -170,16 +173,18 @@ def update_channel(
     timeout_ms: Optional[int] = None,
     enabled: Optional[bool] = None,
     description: Optional[str] = None,
+    system_prompt: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM guard_channels WHERE id = ?", (channel_id,)).fetchone()
         if not row:
             return None
+        existing_sp = row["system_prompt"] if "system_prompt" in row.keys() else ""
         conn.execute(
             """
             UPDATE guard_channels
             SET name = ?, provider = ?, base_url = ?, api_key_masked = ?, api_key_raw = ?, model_name = ?,
-                priority = ?, timeout_ms = ?, enabled = ?, description = ?
+                priority = ?, timeout_ms = ?, enabled = ?, description = ?, system_prompt = ?
             WHERE id = ?
             """,
             (
@@ -193,6 +198,7 @@ def update_channel(
                 timeout_ms if timeout_ms is not None else row["timeout_ms"],
                 int(enabled) if enabled is not None else row["enabled"],
                 description if description is not None else row["description"],
+                system_prompt if system_prompt is not None else existing_sp,
                 channel_id,
             ),
         )

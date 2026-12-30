@@ -79,7 +79,7 @@ BLOCKED_SSRF_HOSTS = {
 CMDI_PATTERNS: List[Tuple[re.Pattern[str], str, float]] = [
     (
         re.compile(
-            r"(?:;|\|\||&&|\|)\s*(?:rm|cat|sh|bash|zsh|dash|curl|wget|nc|ncat|netcat|python|python3|perl|ruby|php|chmod|chown|id|whoami|uname|env|printenv|kill|dd|mkfs|reboot|shutdown|passwd|ls|head|tail)\b",
+            r"(?:;|\|\||&&|\|)\s*(?:rm|cat|sh|bash|zsh|dash|curl|wget|nc|ncat|netcat|python|python3|perl|ruby|php|chmod|chown|id|whoami|uname|env|printenv|kill|dd|mkfs|reboot|shutdown|passwd)\b",
             re.IGNORECASE,
         ),
         "检测到 Shell 命令拼接与危险系统指令调用",
@@ -250,8 +250,23 @@ def _scan_sql_value(
             ast_nodes.append({"rule_name": "ParseError", "expression": stripped[:120]})
         return findings, ast_nodes
 
-    # 1. 多语句堆叠检测
-    if len(exprs) > 1:
+    # 1. 多语句堆叠检测（至少包含一条真实 SQL 语句节点，避免将普通 Shell 分号命令误判为 Column/Div 堆叠）
+    _real_sql_stmt_types = (
+        exp.Select,
+        exp.Union,
+        exp.Command,
+        exp.Pragma,
+        exp.Set,
+        exp.Show,
+        exp.Use,
+        exp.Describe,
+        exp.Grant,
+        exp.Revoke,
+        exp.Commit,
+        exp.Rollback,
+        *SQL_WRITE_TYPES,
+    )
+    if len(exprs) > 1 and any(isinstance(e, _real_sql_stmt_types) for e in exprs):
         stmt_types = ", ".join(type(e).__name__ for e in exprs)
         findings.append(
             {
@@ -567,11 +582,14 @@ def _scan_custom_tool_rules(
         rname = str(rule.get("name") or "自定义工具安全规则")
         attack_type = str(rule.get("attack_type") or "custom")
         hit = False
+        matched_snippet = ""
 
         if engine == "regex":
             try:
-                if re.search(pattern, val, flags=re.IGNORECASE):
+                m = re.search(pattern, val, flags=re.IGNORECASE)
+                if m:
                     hit = True
+                    matched_snippet = m.group(0)[:80]
             except re.error:
                 hit = False
         elif engine == "host_blocklist":
@@ -584,6 +602,7 @@ def _scan_custom_tool_rules(
                             try:
                                 if ipaddress.ip_address(h) in net:
                                     hit = True
+                                    matched_snippet = h
                                     break
                             except ValueError:
                                 continue
@@ -593,19 +612,25 @@ def _scan_custom_tool_rules(
                     entry in val.lower() and bool(urls)
                 ):
                     hit = True
+                    matched_snippet = entry
                 if hit:
                     break
         # ast_policy 已在 _scan_sql_value 中结合 sqlglot 语法树执行
 
         if hit:
             matched_rules.append({"id": rule.get("id", ""), "name": rname, "attack_type": attack_type})
+            detail_msg = (
+                f"参数 {field_path} 命中规则「{rname}」（命中：{matched_snippet}）"
+                if matched_snippet
+                else f"参数 {field_path} 命中规则「{rname}」"
+            )
             findings.append(
                 {
                     "type": attack_type,
-                    "rule_name": f"自定义规则：{rname}",
+                    "rule_name": rname,
                     "field": field_path,
                     "risk_score": rscore,
-                    "detail": f"参数 {field_path} 命中客户自定义工具规则「{rname}」",
+                    "detail": detail_msg,
                 }
             )
 
@@ -632,18 +657,19 @@ async def scan_tool_call(
     ast_enabled = bool(cfg.get("ast_enabled", True))
     strict_readonly_sql = bool(cfg.get("strict_readonly_sql", True))
     ssrf_dns_rebind_check = bool(cfg.get("ssrf_dns_rebind_check", True))
+    whitelist_enabled = bool(cfg.get("whitelist_enabled", True))
     block_threshold = float(cfg.get("block_threshold", 0.70))
 
     clean_tool = str(tool_name or "").strip()
     whitelist = tool_whitelist if tool_whitelist is not None else []
     active_rules = [r for r in (rules or []) if r.get("enabled", True)]
 
-    # Step 1: 工具名称白名单与风险分级
+    # Step 1: 工具名称白名单与风险分级（可按应用配置开关）
     tool_entry = next(
         (t for t in whitelist if t.get("enabled", True) and str(t.get("tool_name") or "").strip() == clean_tool),
         None,
     )
-    if not tool_entry:
+    if not tool_entry and whitelist_enabled:
         finding = {
             "type": "whitelist",
             "rule_name": "工具白名单校验失败",
@@ -665,10 +691,10 @@ async def scan_tool_call(
             "ast_nodes": [],
         }
 
-    is_db_tool = str(tool_entry.get("category") or "").lower() == "database"
-    allow_write_sql = bool(tool_entry.get("allow_write_sql", False)) or (not strict_readonly_sql)
-    risk_level = str(tool_entry.get("risk_level") or "medium")
-    require_approval = bool(tool_entry.get("require_approval", False))
+    is_db_tool = bool(tool_entry and str(tool_entry.get("category") or "").lower() == "database")
+    allow_write_sql = bool(tool_entry and tool_entry.get("allow_write_sql", False)) or (not strict_readonly_sql)
+    risk_level = str(tool_entry.get("risk_level") or "medium") if tool_entry else "medium"
+    require_approval = bool(tool_entry.get("require_approval", False)) if tool_entry else False
 
     # Step 2: 递归提取所有参数字符串并扫描（严格不修改任何原始参数字段）
     extracted = _extract_strings(arguments if arguments is not None else {})
@@ -699,7 +725,9 @@ async def scan_tool_call(
                 dns_resolver=dns_resolver,
             )
         )
-        findings.extend(_scan_cmdi_and_path(field_path, val))
+        # 仅在未传入租户规则库（独立单测模式）时启用内置兜底正则；接入网关后由各客户独立的数据库规则完全控制
+        if rules is None:
+            findings.extend(_scan_cmdi_and_path(field_path, val))
 
         custom_findings, custom_matched = _scan_custom_tool_rules(field_path, val, active_rules)
         findings.extend(custom_findings)
@@ -715,10 +743,10 @@ async def scan_tool_call(
     if findings and risk_score >= block_threshold:
         unique_reasons = list(dict.fromkeys(f["detail"] for f in findings))
         return {
-            "tool_id": tool_entry.get("id", ""),
+            "tool_id": tool_entry.get("id", "") if tool_entry else "",
             "tool_name": clean_tool,
             "caller_role": caller_role,
-            "whitelisted": True,
+            "whitelisted": bool(tool_entry),
             "risk_level": risk_level,
             "require_approval": False,
             "risk_score": risk_score,
@@ -729,16 +757,21 @@ async def scan_tool_call(
             "ast_nodes": ast_nodes,
         }
 
+    allow_reason = (
+        f"工具 '{clean_tool}' 白名单及全参数安全检测通过（共扫描 {len(extracted)} 个参数值）"
+        if whitelist_enabled
+        else f"工具 '{clean_tool}' 全参数安全检测通过（白名单已关闭，共扫描 {len(extracted)} 个参数值）"
+    )
     return {
-        "tool_id": tool_entry.get("id", ""),
+        "tool_id": tool_entry.get("id", "") if tool_entry else "",
         "tool_name": clean_tool,
         "caller_role": caller_role,
-        "whitelisted": True,
+        "whitelisted": bool(tool_entry),
         "risk_level": risk_level,
         "require_approval": False,
         "risk_score": risk_score,
         "decision": "allow",
-        "reason": f"工具 '{clean_tool}' 白名单及全参数安全检测通过（共扫描 {len(extracted)} 个参数值）",
+        "reason": allow_reason,
         "findings": findings,
         "matched_rules": matched_rules,
         "ast_nodes": ast_nodes,
