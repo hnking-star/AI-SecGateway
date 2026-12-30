@@ -173,9 +173,6 @@ def init_db() -> None:
                 created_at TEXT NOT NULL
             );
 
-            CREATE INDEX IF NOT EXISTS idx_channels_owner_id
-                ON guard_channels(owner_id);
-
             CREATE TABLE IF NOT EXISTS security_rules (
                 id TEXT PRIMARY KEY,
                 module TEXT NOT NULL,
