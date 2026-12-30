@@ -12,14 +12,17 @@
 
 ```text
 AI-SecGateway/
-├── app.py                      # FastAPI 统一入口（登录鉴权、后台 CRUD API、数据面代理骨架）
-├── database.py                 # SQLite 建表与首次启动自动种子数据初始化
-├── crud.py                     # 数据库持久化 CRUD 封装
-├── modules/                    # 三大安全检测模块占位 Stub（3 人并行开发入口）
-│   ├── prompt_scanner.py       # 模块一：scan_prompt(text, app_config) —— Prompt 注入扫描占位
-│   ├── sql_tool_scanner.py     # 模块二：scan_tool_call(tool_name, arguments, caller_role) —— SQL/工具参数扫描占位
-│   └── dlp_scanner.py          # 模块三：scan_dlp(text, direction) —— 敏感数据识别与脱敏占位
-└── frontend/                   # 管理控制台前端（/login、接入应用、三大防护专页、系统设置）
+├── backend/                    # FastAPI 后端服务
+│   ├── app.py                  # 统一入口（登录鉴权、后台 CRUD API、数据面代理骨架）
+│   ├── database.py             # SQLite 建表与首次启动自动种子数据初始化
+│   ├── crud.py                 # 数据库持久化 CRUD 封装
+│   ├── requirements.txt        # Python 依赖清单
+│   └── modules/                # 三大安全检测模块占位 Stub（3 人并行开发入口）
+│       ├── prompt_scanner.py   # 模块一：scan_prompt(text, app_config) —— Prompt 注入扫描占位
+│       ├── sql_tool_scanner.py # 模块二：scan_tool_call(tool_name, arguments, caller_role) —— 工具/SQL 扫描占位
+│       └── dlp_scanner.py      # 模块三：scan_dlp(text, direction) —— 敏感数据识别与脱敏占位
+├── frontend/                   # 管理控制台前端（/login、接入应用、三大防护专页、系统设置）
+└── docs/                       # 架构方案与文档
 ```
 
 ## 快速启动
@@ -29,6 +32,7 @@ AI-SecGateway/
 首次启动会自动创建 `gateway.db` 并初始化默认账号、演示应用与示例规则：
 
 ```bash
+cd backend
 pip install -r requirements.txt
 uvicorn app:app --host 127.0.0.1 --port 8090 --reload
 ```
