@@ -1,8 +1,8 @@
 /**
- * AI-SecGateway 控制面 API 客户端 (/api/v1/admin/*)
+ * AI-SecGateway 标准 RESTful API 客户端 (/api/v1/*)
  */
 
-const API_BASE = '/api/v1/admin';
+const API_BASE = '/api/v1';
 const TOKEN_KEY = 'asg_jwt_token';
 
 export function getAuthToken(): string {
@@ -35,7 +35,14 @@ export interface ApiRequestOptions extends RequestInit {
   token?: string;
 }
 
-export async function adminFetch<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
+export interface PaginatedResult<T> {
+  items: T[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export async function apiFetch<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
   const token = options.token ?? getAuthToken();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -49,6 +56,10 @@ export async function adminFetch<T>(path: string, options: ApiRequestOptions = {
     ...options,
     headers,
   });
+
+  if (resp.status === 204) {
+    return undefined as T;
+  }
 
   // Read body stream exactly once to avoid iOS WebKit "Body is disturbed or locked"
   const rawText = await resp.text();
@@ -86,3 +97,5 @@ export async function adminFetch<T>(path: string, options: ApiRequestOptions = {
   }
   throw new ApiError(resp.status, '后端返回了非法的 JSON 响应');
 }
+
+export const adminFetch = apiFetch;

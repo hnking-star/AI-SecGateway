@@ -1,0 +1,107 @@
+"""三方检测模型渠道业务逻辑服务。"""
+
+from typing import Any, Dict, Optional
+
+from core.database import mask_secret
+from core.exceptions import BadRequestError, NotFoundError
+from repositories import channel_repo
+
+
+def list_channels(
+    *,
+    provider: str = "",
+    enabled: Optional[bool] = None,
+    page: int = 1,
+    page_size: int = 50,
+) -> Dict[str, Any]:
+    items, total = channel_repo.list_channels(
+        provider=provider,
+        enabled=enabled,
+        page=page,
+        page_size=page_size,
+    )
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+    }
+
+
+def get_channel(channel_id: str) -> Dict[str, Any]:
+    item = channel_repo.get_by_id(channel_id)
+    if not item:
+        raise NotFoundError("模型渠道不存在")
+    return item
+
+
+def create_channel(data: Dict[str, Any]) -> Dict[str, Any]:
+    raw_key = data.get("api_key") or ""
+    masked = raw_key if "••••" in raw_key else mask_secret(raw_key or "sk-guard-demo")
+    return channel_repo.create_channel(
+        name=data["name"].strip(),
+        provider=data.get("provider", "deepseek"),
+        base_url=data["base_url"].strip(),
+        api_key_masked=masked,
+        model_name=data["model_name"].strip(),
+        priority=int(data.get("priority", 1)),
+        timeout_ms=int(data.get("timeout_ms", 3500)),
+        enabled=bool(data.get("enabled", True)),
+        description=data.get("description", "").strip(),
+    )
+
+
+def update_channel(channel_id: str, patch: Dict[str, Any]) -> Dict[str, Any]:
+    api_key_masked = mask_secret(patch["api_key"]) if patch.get("api_key") else None
+    updated = channel_repo.update_channel(
+        channel_id,
+        name=patch["name"].strip() if isinstance(patch.get("name"), str) else None,
+        provider=patch.get("provider"),
+        base_url=patch["base_url"].strip() if isinstance(patch.get("base_url"), str) else None,
+        api_key_masked=api_key_masked,
+        model_name=patch["model_name"].strip() if isinstance(patch.get("model_name"), str) else None,
+        priority=int(patch["priority"]) if patch.get("priority") is not None else None,
+        timeout_ms=int(patch["timeout_ms"]) if patch.get("timeout_ms") is not None else None,
+        enabled=patch.get("enabled"),
+        description=patch.get("description"),
+    )
+    if not updated:
+        raise NotFoundError("模型渠道不存在")
+    return updated
+
+
+def update_channel_status(channel_id: str, enabled: Optional[bool]) -> Dict[str, Any]:
+    updated = channel_repo.set_enabled(channel_id, enabled)
+    if not updated:
+        raise NotFoundError("模型渠道不存在")
+    return updated
+
+
+def move_channel_priority(channel_id: str, direction: str) -> Dict[str, Any]:
+    if direction not in ("up", "down"):
+        raise BadRequestError("direction 仅支持 up 或 down")
+    if not channel_repo.get_by_id(channel_id):
+        raise NotFoundError("模型渠道不存在")
+    items = channel_repo.swap_priority(channel_id, direction)
+    return {"items": items, "total": len(items), "page": 1, "page_size": max(len(items), 50)}
+
+
+def probe_channel(channel_id: str) -> Dict[str, Any]:
+    existing = channel_repo.get_by_id(channel_id)
+    if not existing:
+        raise NotFoundError("模型渠道不存在")
+    latency = 85 if existing["provider"] == "ollama" else 138
+    updated = channel_repo.record_probe(channel_id, latency_ms=latency)
+    if not updated:
+        raise NotFoundError("模型渠道不存在")
+    return {
+        "ok": True,
+        "latency_ms": latency,
+        "message": "渠道连通性占位探测正常（待接入真实模型调用）",
+        "channel": updated,
+    }
+
+
+def delete_channel(channel_id: str) -> None:
+    if not channel_repo.delete_channel(channel_id):
+        raise NotFoundError("模型渠道不存在")

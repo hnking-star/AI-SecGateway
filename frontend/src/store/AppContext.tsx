@@ -18,7 +18,14 @@ import {
   User,
   UserRole,
 } from '../types';
-import { adminFetch, ApiError, clearAuthToken, getAuthToken, setAuthToken } from '../api/client';
+import {
+  ApiError,
+  apiFetch,
+  clearAuthToken,
+  getAuthToken,
+  PaginatedResult,
+  setAuthToken,
+} from '../api/client';
 
 export interface AuthSession {
   loggedIn: boolean;
@@ -69,6 +76,11 @@ const EMPTY_DATA: ConsoleData = {
   dlpLogs: [],
 };
 
+interface ModuleConfigResp extends PromptGlobalConfig {
+  module: string;
+  config: PromptGlobalConfig;
+}
+
 interface AppContextValue {
   db: ConsoleData;
   session: AuthSession;
@@ -93,7 +105,7 @@ interface AppContextValue {
     upstream_model?: string;
   }) => Promise<{ app: Application; rawGatewayKey: string; gatewayBaseUrl: string }>;
   updateApp: (id: string, patch: Partial<Application>) => Promise<void>;
-  toggleApp: (id: string) => Promise<void>;
+  toggleApp: (id: string, enabled?: boolean) => Promise<void>;
   deleteApp: (id: string) => Promise<void>;
   rotateAppKey: (id: string) => Promise<{ rawGatewayKey: string }>;
   probeApp: (id: string) => Promise<{ online: boolean; latency_ms: number; app: Application }>;
@@ -107,18 +119,18 @@ interface AppContextValue {
   updatePromptConfig: (patch: Partial<PromptGlobalConfig>) => Promise<void>;
   createPromptRule: (payload: Omit<PromptRule, 'id' | 'hit_count' | 'updated_at'>) => Promise<void>;
   updatePromptRule: (id: string, patch: Partial<PromptRule>) => Promise<void>;
-  togglePromptRule: (id: string) => Promise<void>;
+  togglePromptRule: (id: string, enabled?: boolean) => Promise<void>;
   deletePromptRule: (id: string) => Promise<void>;
   runPromptTest: (text: string, appKey?: string) => Promise<PromptTestResult>;
 
   // Module 2: Tool & SQL Guard
   createSqliRule: (payload: Omit<SqliToolRule, 'id' | 'hit_count'>) => Promise<void>;
   updateSqliRule: (id: string, patch: Partial<SqliToolRule>) => Promise<void>;
-  toggleSqliRule: (id: string) => Promise<void>;
+  toggleSqliRule: (id: string, enabled?: boolean) => Promise<void>;
   deleteSqliRule: (id: string) => Promise<void>;
   createTool: (payload: Omit<ToolRegistryItem, 'id' | 'call_count_24h'>) => Promise<void>;
   updateTool: (id: string, patch: Partial<ToolRegistryItem>) => Promise<void>;
-  toggleTool: (id: string) => Promise<void>;
+  toggleTool: (id: string, enabled?: boolean) => Promise<void>;
   deleteTool: (id: string) => Promise<void>;
   runToolTest: (
     toolName: string,
@@ -131,7 +143,7 @@ interface AppContextValue {
   // Module 3: DLP Guard
   createDlpRule: (payload: Omit<DlpRule, 'id' | 'hit_count'>) => Promise<void>;
   updateDlpRule: (id: string, patch: Partial<DlpRule>) => Promise<void>;
-  toggleDlpRule: (id: string) => Promise<void>;
+  toggleDlpRule: (id: string, enabled?: boolean) => Promise<void>;
   deleteDlpRule: (id: string) => Promise<void>;
   runDlpTest: (text: string, direction?: string, appKey?: string) => Promise<DlpTestResult>;
 
@@ -148,7 +160,7 @@ interface AppContextValue {
     description?: string;
   }) => Promise<void>;
   updateGuardChannel: (id: string, patch: Partial<GuardChannel> & { api_key?: string }) => Promise<void>;
-  toggleGuardChannel: (id: string) => Promise<void>;
+  toggleGuardChannel: (id: string, enabled?: boolean) => Promise<void>;
   deleteGuardChannel: (id: string) => Promise<void>;
   moveGuardChannelPriority: (id: string, direction: 'up' | 'down') => Promise<void>;
   testGuardChannel: (id: string) => Promise<{ ok: boolean; latency_ms: number; message: string }>;
@@ -163,7 +175,7 @@ interface AppContextValue {
     enabled?: boolean;
   }) => Promise<void>;
   updateUser: (id: string, patch: Partial<User> & { password?: string }) => Promise<void>;
-  toggleUser: (id: string) => Promise<void>;
+  toggleUser: (id: string, enabled?: boolean) => Promise<void>;
   deleteUser: (id: string) => Promise<void>;
 }
 
@@ -203,22 +215,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         channelsRes,
         usersRes,
       ] = await Promise.all([
-        adminFetch<{ items: Application[] }>('/apps', opts),
-        adminFetch<PromptGlobalConfig>('/prompt-guard/config', opts),
-        adminFetch<{ items: PromptRule[] }>('/prompt-guard/rules', opts),
-        adminFetch<{ items: PromptDetectionLog[] }>('/prompt-guard/logs', opts),
-        adminFetch<{ items: SqliToolRule[] }>('/tool-guard/rules', opts),
-        adminFetch<{ items: ToolRegistryItem[] }>('/tool-guard/tools', opts),
-        adminFetch<{ items: ToolDetectionLog[] }>('/tool-guard/logs', opts),
-        adminFetch<{ items: DlpRule[] }>('/dlp-guard/rules', opts),
-        adminFetch<{ items: DlpDetectionLog[] }>('/dlp-guard/logs', opts),
-        adminFetch<{ items: GuardChannel[] }>('/settings/channels', opts),
-        adminFetch<{ items: User[] }>('/settings/users', opts),
+        apiFetch<PaginatedResult<Application>>('/apps', opts),
+        apiFetch<ModuleConfigResp>('/modules/prompt/config', opts),
+        apiFetch<PaginatedResult<PromptRule>>('/rules?module=prompt', opts),
+        apiFetch<PaginatedResult<PromptDetectionLog>>('/logs?module=prompt', opts),
+        apiFetch<PaginatedResult<SqliToolRule>>('/rules?module=tool', opts),
+        apiFetch<PaginatedResult<ToolRegistryItem>>('/tools', opts),
+        apiFetch<PaginatedResult<ToolDetectionLog>>('/logs?module=tool', opts),
+        apiFetch<PaginatedResult<DlpRule>>('/rules?module=dlp', opts),
+        apiFetch<PaginatedResult<DlpDetectionLog>>('/logs?module=dlp', opts),
+        apiFetch<PaginatedResult<GuardChannel>>('/channels', opts),
+        apiFetch<PaginatedResult<User>>('/users', opts),
       ]);
 
       setDb({
         applications: appsRes.items,
-        promptConfig: promptCfgRes,
+        promptConfig: promptCfgRes.config ?? promptCfgRes,
         promptRules: promptRulesRes.items,
         promptLogs: promptLogsRes.items,
         sqliRules: toolRulesRes.items,
@@ -243,7 +255,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
       try {
-        const me = await adminFetch<{ user: User }>('/auth/me', { token });
+        const me = await apiFetch<{ user: User }>('/auth/me', { token });
         if (!active) return;
         setSession(userToSession(me.user));
         await loadAllData(token);
@@ -267,7 +279,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const login = useCallback(
     async (username: string, password: string) => {
-      const res = await adminFetch<{ access_token: string; user: User }>('/auth/login', {
+      const res = await apiFetch<{ access_token: string; user: User }>('/auth/login', {
         method: 'POST',
         token: '',
         body: JSON.stringify({ username, password }),
@@ -290,9 +302,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     await loadAllData();
   }, [loadAllData]);
 
-  // --- Applications ---
+  // --- Applications (/api/v1/apps) ---
   const createApp: AppContextValue['createApp'] = useCallback(async (payload) => {
-    const res = await adminFetch<{
+    const res = await apiFetch<{
       app: Application;
       raw_gateway_key: string;
       gateway_base_url: string;
@@ -312,28 +324,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const updateApp: AppContextValue['updateApp'] = useCallback(async (id, patch) => {
-    const res = await adminFetch<{ app: Application }>(`/apps/${id}`, {
+    const updated = await apiFetch<Application>(`/apps/${id}`, {
       method: 'PUT',
       body: JSON.stringify(patch),
     });
     setDb((prev) => ({
       ...prev,
-      applications: prev.applications.map((a) => (a.id === id ? res.app : a)),
+      applications: prev.applications.map((a) => (a.id === id ? updated : a)),
     }));
   }, []);
 
-  const toggleApp: AppContextValue['toggleApp'] = useCallback(async (id) => {
-    const res = await adminFetch<{ app: Application }>(`/apps/${id}/toggle`, {
+  const toggleApp: AppContextValue['toggleApp'] = useCallback(async (id, enabled) => {
+    const updated = await apiFetch<Application>(`/apps/${id}/status`, {
       method: 'PATCH',
+      body: JSON.stringify(enabled === undefined ? {} : { enabled }),
     });
     setDb((prev) => ({
       ...prev,
-      applications: prev.applications.map((a) => (a.id === id ? res.app : a)),
+      applications: prev.applications.map((a) => (a.id === id ? updated : a)),
     }));
   }, []);
 
   const deleteApp: AppContextValue['deleteApp'] = useCallback(async (id) => {
-    await adminFetch(`/apps/${id}`, { method: 'DELETE' });
+    await apiFetch<void>(`/apps/${id}`, { method: 'DELETE' });
     setDb((prev) => ({
       ...prev,
       applications: prev.applications.filter((a) => a.id !== id),
@@ -341,7 +354,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const rotateAppKey: AppContextValue['rotateAppKey'] = useCallback(async (id) => {
-    const res = await adminFetch<{ app: Application; raw_gateway_key: string }>(
+    const res = await apiFetch<{ app: Application; raw_gateway_key: string }>(
       `/apps/${id}/rotate-key`,
       { method: 'POST' }
     );
@@ -353,11 +366,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const probeApp: AppContextValue['probeApp'] = useCallback(async (id) => {
-    const res = await adminFetch<{ online: boolean; latency_ms: number; app: Application }>(
+    const res = await apiFetch<{ online: boolean; latency_ms: number; app: Application }>(
       `/apps/${id}/probe`,
       { method: 'POST' }
     );
-    const logsRes = await adminFetch<{ items: PromptDetectionLog[] }>('/prompt-guard/logs');
+    const logsRes = await apiFetch<PaginatedResult<PromptDetectionLog>>('/logs?module=prompt');
     setDb((prev) => ({
       ...prev,
       applications: prev.applications.map((a) => (a.id === id ? res.app : a)),
@@ -368,61 +381,67 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const updateAppModuleBinding: AppContextValue['updateAppModuleBinding'] = useCallback(
     async (appId, moduleCode, patch) => {
-      const res = await adminFetch<{ app: Application }>(`/apps/${appId}/modules/${moduleCode}`, {
+      const updated = await apiFetch<Application>(`/apps/${appId}`, {
         method: 'PUT',
         body: JSON.stringify({
-          enabled: patch.enabled,
-          config_json: patch.config_json,
+          modules: [
+            {
+              module_code: moduleCode,
+              enabled: patch.enabled,
+              config_json: patch.config_json,
+            },
+          ],
         }),
       });
       setDb((prev) => ({
         ...prev,
-        applications: prev.applications.map((a) => (a.id === appId ? res.app : a)),
+        applications: prev.applications.map((a) => (a.id === appId ? updated : a)),
       }));
     },
     []
   );
 
-  // --- Module 1: Prompt Guard ---
+  // --- Module 1: Prompt Guard (/api/v1/rules?module=prompt, /api/v1/modules/prompt/*) ---
   const updatePromptConfig: AppContextValue['updatePromptConfig'] = useCallback(async (patch) => {
-    const res = await adminFetch<PromptGlobalConfig>('/prompt-guard/config', {
+    const res = await apiFetch<ModuleConfigResp>('/modules/prompt/config', {
       method: 'PUT',
       body: JSON.stringify(patch),
     });
-    setDb((prev) => ({ ...prev, promptConfig: res }));
+    setDb((prev) => ({ ...prev, promptConfig: res.config ?? res }));
   }, []);
 
   const createPromptRule: AppContextValue['createPromptRule'] = useCallback(async (payload) => {
-    const res = await adminFetch<{ rule: PromptRule }>('/prompt-guard/rules', {
+    const created = await apiFetch<PromptRule>('/rules', {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ module: 'prompt', ...payload }),
     });
-    setDb((prev) => ({ ...prev, promptRules: [res.rule, ...prev.promptRules] }));
+    setDb((prev) => ({ ...prev, promptRules: [created, ...prev.promptRules] }));
   }, []);
 
   const updatePromptRule: AppContextValue['updatePromptRule'] = useCallback(async (id, patch) => {
-    const res = await adminFetch<{ rule: PromptRule }>(`/prompt-guard/rules/${id}`, {
+    const updated = await apiFetch<PromptRule>(`/rules/${id}`, {
       method: 'PUT',
       body: JSON.stringify(patch),
     });
     setDb((prev) => ({
       ...prev,
-      promptRules: prev.promptRules.map((r) => (r.id === id ? res.rule : r)),
+      promptRules: prev.promptRules.map((r) => (r.id === id ? updated : r)),
     }));
   }, []);
 
-  const togglePromptRule: AppContextValue['togglePromptRule'] = useCallback(async (id) => {
-    const res = await adminFetch<{ rule: PromptRule }>(`/prompt-guard/rules/${id}/toggle`, {
+  const togglePromptRule: AppContextValue['togglePromptRule'] = useCallback(async (id, enabled) => {
+    const updated = await apiFetch<PromptRule>(`/rules/${id}/status`, {
       method: 'PATCH',
+      body: JSON.stringify(enabled === undefined ? {} : { enabled }),
     });
     setDb((prev) => ({
       ...prev,
-      promptRules: prev.promptRules.map((r) => (r.id === id ? res.rule : r)),
+      promptRules: prev.promptRules.map((r) => (r.id === id ? updated : r)),
     }));
   }, []);
 
   const deletePromptRule: AppContextValue['deletePromptRule'] = useCallback(async (id) => {
-    await adminFetch(`/prompt-guard/rules/${id}`, { method: 'DELETE' });
+    await apiFetch<void>(`/rules/${id}`, { method: 'DELETE' });
     setDb((prev) => ({
       ...prev,
       promptRules: prev.promptRules.filter((r) => r.id !== id),
@@ -430,8 +449,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const runPromptTest: AppContextValue['runPromptTest'] = useCallback(async (text, appKey) => {
-    const res = await adminFetch<{ result: PromptTestResult; log: PromptDetectionLog }>(
-      '/prompt-guard/test',
+    const res = await apiFetch<{ result: PromptTestResult; log: PromptDetectionLog }>(
+      '/modules/prompt/test',
       {
         method: 'POST',
         body: JSON.stringify({ text, app_key: appKey || 'app_dify_cs01' }),
@@ -441,38 +460,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return res.result;
   }, []);
 
-  // --- Module 2: Tool & SQL Guard ---
+  // --- Module 2: Tool & SQL Guard (/api/v1/rules?module=tool, /api/v1/tools, /api/v1/logs) ---
   const createSqliRule: AppContextValue['createSqliRule'] = useCallback(async (payload) => {
-    const res = await adminFetch<{ rule: SqliToolRule }>('/tool-guard/rules', {
+    const created = await apiFetch<SqliToolRule>('/rules', {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ module: 'tool', ...payload }),
     });
-    setDb((prev) => ({ ...prev, sqliRules: [res.rule, ...prev.sqliRules] }));
+    setDb((prev) => ({ ...prev, sqliRules: [created, ...prev.sqliRules] }));
   }, []);
 
   const updateSqliRule: AppContextValue['updateSqliRule'] = useCallback(async (id, patch) => {
-    const res = await adminFetch<{ rule: SqliToolRule }>(`/tool-guard/rules/${id}`, {
+    const updated = await apiFetch<SqliToolRule>(`/rules/${id}`, {
       method: 'PUT',
       body: JSON.stringify(patch),
     });
     setDb((prev) => ({
       ...prev,
-      sqliRules: prev.sqliRules.map((r) => (r.id === id ? res.rule : r)),
+      sqliRules: prev.sqliRules.map((r) => (r.id === id ? updated : r)),
     }));
   }, []);
 
-  const toggleSqliRule: AppContextValue['toggleSqliRule'] = useCallback(async (id) => {
-    const res = await adminFetch<{ rule: SqliToolRule }>(`/tool-guard/rules/${id}/toggle`, {
+  const toggleSqliRule: AppContextValue['toggleSqliRule'] = useCallback(async (id, enabled) => {
+    const updated = await apiFetch<SqliToolRule>(`/rules/${id}/status`, {
       method: 'PATCH',
+      body: JSON.stringify(enabled === undefined ? {} : { enabled }),
     });
     setDb((prev) => ({
       ...prev,
-      sqliRules: prev.sqliRules.map((r) => (r.id === id ? res.rule : r)),
+      sqliRules: prev.sqliRules.map((r) => (r.id === id ? updated : r)),
     }));
   }, []);
 
   const deleteSqliRule: AppContextValue['deleteSqliRule'] = useCallback(async (id) => {
-    await adminFetch(`/tool-guard/rules/${id}`, { method: 'DELETE' });
+    await apiFetch<void>(`/rules/${id}`, { method: 'DELETE' });
     setDb((prev) => ({
       ...prev,
       sqliRules: prev.sqliRules.filter((r) => r.id !== id),
@@ -480,36 +500,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const createTool: AppContextValue['createTool'] = useCallback(async (payload) => {
-    const res = await adminFetch<{ tool: ToolRegistryItem }>('/tool-guard/tools', {
+    const created = await apiFetch<ToolRegistryItem>('/tools', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
-    setDb((prev) => ({ ...prev, toolRegistry: [res.tool, ...prev.toolRegistry] }));
+    setDb((prev) => ({ ...prev, toolRegistry: [created, ...prev.toolRegistry] }));
   }, []);
 
   const updateTool: AppContextValue['updateTool'] = useCallback(async (id, patch) => {
-    const res = await adminFetch<{ tool: ToolRegistryItem }>(`/tool-guard/tools/${id}`, {
+    const updated = await apiFetch<ToolRegistryItem>(`/tools/${id}`, {
       method: 'PUT',
       body: JSON.stringify(patch),
     });
     setDb((prev) => ({
       ...prev,
-      toolRegistry: prev.toolRegistry.map((t) => (t.id === id ? res.tool : t)),
+      toolRegistry: prev.toolRegistry.map((t) => (t.id === id ? updated : t)),
     }));
   }, []);
 
-  const toggleTool: AppContextValue['toggleTool'] = useCallback(async (id) => {
-    const res = await adminFetch<{ tool: ToolRegistryItem }>(`/tool-guard/tools/${id}/toggle`, {
+  const toggleTool: AppContextValue['toggleTool'] = useCallback(async (id, enabled) => {
+    const updated = await apiFetch<ToolRegistryItem>(`/tools/${id}/status`, {
       method: 'PATCH',
+      body: JSON.stringify(enabled === undefined ? {} : { enabled }),
     });
     setDb((prev) => ({
       ...prev,
-      toolRegistry: prev.toolRegistry.map((t) => (t.id === id ? res.tool : t)),
+      toolRegistry: prev.toolRegistry.map((t) => (t.id === id ? updated : t)),
     }));
   }, []);
 
   const deleteTool: AppContextValue['deleteTool'] = useCallback(async (id) => {
-    await adminFetch(`/tool-guard/tools/${id}`, { method: 'DELETE' });
+    await apiFetch<void>(`/tools/${id}`, { method: 'DELETE' });
     setDb((prev) => ({
       ...prev,
       toolRegistry: prev.toolRegistry.filter((t) => t.id !== id),
@@ -518,8 +539,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const runToolTest: AppContextValue['runToolTest'] = useCallback(
     async (toolName, callerRole, args, appKey) => {
-      const res = await adminFetch<{ result: ToolTestResult; log: ToolDetectionLog }>(
-        '/tool-guard/test',
+      const res = await apiFetch<{ result: ToolTestResult; log: ToolDetectionLog }>(
+        '/modules/tool/test',
         {
           method: 'POST',
           body: JSON.stringify({
@@ -537,48 +558,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const reviewToolLog: AppContextValue['reviewToolLog'] = useCallback(async (id, status) => {
-    const res = await adminFetch<{ log: ToolDetectionLog }>(`/tool-guard/logs/${id}/review`, {
-      method: 'POST',
+    const updated = await apiFetch<ToolDetectionLog>(`/logs/${id}/review`, {
+      method: 'PATCH',
       body: JSON.stringify({ status }),
     });
     setDb((prev) => ({
       ...prev,
-      toolLogs: prev.toolLogs.map((l) => (l.id === id ? res.log : l)),
+      toolLogs: prev.toolLogs.map((l) => (l.id === id ? updated : l)),
     }));
   }, []);
 
-  // --- Module 3: DLP Guard ---
+  // --- Module 3: DLP Guard (/api/v1/rules?module=dlp, /api/v1/modules/dlp/test) ---
   const createDlpRule: AppContextValue['createDlpRule'] = useCallback(async (payload) => {
-    const res = await adminFetch<{ rule: DlpRule }>('/dlp-guard/rules', {
+    const created = await apiFetch<DlpRule>('/rules', {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ module: 'dlp', ...payload }),
     });
-    setDb((prev) => ({ ...prev, dlpRules: [res.rule, ...prev.dlpRules] }));
+    setDb((prev) => ({ ...prev, dlpRules: [created, ...prev.dlpRules] }));
   }, []);
 
   const updateDlpRule: AppContextValue['updateDlpRule'] = useCallback(async (id, patch) => {
-    const res = await adminFetch<{ rule: DlpRule }>(`/dlp-guard/rules/${id}`, {
+    const updated = await apiFetch<DlpRule>(`/rules/${id}`, {
       method: 'PUT',
       body: JSON.stringify(patch),
     });
     setDb((prev) => ({
       ...prev,
-      dlpRules: prev.dlpRules.map((r) => (r.id === id ? res.rule : r)),
+      dlpRules: prev.dlpRules.map((r) => (r.id === id ? updated : r)),
     }));
   }, []);
 
-  const toggleDlpRule: AppContextValue['toggleDlpRule'] = useCallback(async (id) => {
-    const res = await adminFetch<{ rule: DlpRule }>(`/dlp-guard/rules/${id}/toggle`, {
+  const toggleDlpRule: AppContextValue['toggleDlpRule'] = useCallback(async (id, enabled) => {
+    const updated = await apiFetch<DlpRule>(`/rules/${id}/status`, {
       method: 'PATCH',
+      body: JSON.stringify(enabled === undefined ? {} : { enabled }),
     });
     setDb((prev) => ({
       ...prev,
-      dlpRules: prev.dlpRules.map((r) => (r.id === id ? res.rule : r)),
+      dlpRules: prev.dlpRules.map((r) => (r.id === id ? updated : r)),
     }));
   }, []);
 
   const deleteDlpRule: AppContextValue['deleteDlpRule'] = useCallback(async (id) => {
-    await adminFetch(`/dlp-guard/rules/${id}`, { method: 'DELETE' });
+    await apiFetch<void>(`/rules/${id}`, { method: 'DELETE' });
     setDb((prev) => ({
       ...prev,
       dlpRules: prev.dlpRules.filter((r) => r.id !== id),
@@ -587,8 +609,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const runDlpTest: AppContextValue['runDlpTest'] = useCallback(
     async (text, direction = 'both', appKey = 'app_dify_cs01') => {
-      const res = await adminFetch<{ result: DlpTestResult; log: DlpDetectionLog }>(
-        '/dlp-guard/test',
+      const res = await apiFetch<{ result: DlpTestResult; log: DlpDetectionLog }>(
+        '/modules/dlp/test',
         {
           method: 'POST',
           body: JSON.stringify({ text, direction, app_key: appKey }),
@@ -600,43 +622,44 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     []
   );
 
-  // --- Settings: Channels & Users ---
+  // --- Settings: Channels (/api/v1/channels) & Users (/api/v1/users) ---
   const createGuardChannel: AppContextValue['createGuardChannel'] = useCallback(async (payload) => {
-    const res = await adminFetch<{ channel: GuardChannel }>('/settings/channels', {
+    const created = await apiFetch<GuardChannel>('/channels', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
     setDb((prev) => ({
       ...prev,
-      guardChannels: [...prev.guardChannels, res.channel].sort((a, b) => a.priority - b.priority),
+      guardChannels: [...prev.guardChannels, created].sort((a, b) => a.priority - b.priority),
     }));
   }, []);
 
   const updateGuardChannel: AppContextValue['updateGuardChannel'] = useCallback(async (id, patch) => {
-    const res = await adminFetch<{ channel: GuardChannel }>(`/settings/channels/${id}`, {
+    const updated = await apiFetch<GuardChannel>(`/channels/${id}`, {
       method: 'PUT',
       body: JSON.stringify(patch),
     });
     setDb((prev) => ({
       ...prev,
       guardChannels: prev.guardChannels
-        .map((c) => (c.id === id ? res.channel : c))
+        .map((c) => (c.id === id ? updated : c))
         .sort((a, b) => a.priority - b.priority),
     }));
   }, []);
 
-  const toggleGuardChannel: AppContextValue['toggleGuardChannel'] = useCallback(async (id) => {
-    const res = await adminFetch<{ channel: GuardChannel }>(`/settings/channels/${id}/toggle`, {
+  const toggleGuardChannel: AppContextValue['toggleGuardChannel'] = useCallback(async (id, enabled) => {
+    const updated = await apiFetch<GuardChannel>(`/channels/${id}/status`, {
       method: 'PATCH',
+      body: JSON.stringify(enabled === undefined ? {} : { enabled }),
     });
     setDb((prev) => ({
       ...prev,
-      guardChannels: prev.guardChannels.map((c) => (c.id === id ? res.channel : c)),
+      guardChannels: prev.guardChannels.map((c) => (c.id === id ? updated : c)),
     }));
   }, []);
 
   const deleteGuardChannel: AppContextValue['deleteGuardChannel'] = useCallback(async (id) => {
-    await adminFetch(`/settings/channels/${id}`, { method: 'DELETE' });
+    await apiFetch<void>(`/channels/${id}`, { method: 'DELETE' });
     setDb((prev) => ({
       ...prev,
       guardChannels: prev.guardChannels.filter((c) => c.id !== id),
@@ -645,8 +668,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const moveGuardChannelPriority: AppContextValue['moveGuardChannelPriority'] = useCallback(
     async (id, direction) => {
-      const res = await adminFetch<{ items: GuardChannel[] }>(`/settings/channels/${id}/priority`, {
-        method: 'POST',
+      const res = await apiFetch<PaginatedResult<GuardChannel>>(`/channels/${id}/priority`, {
+        method: 'PATCH',
         body: JSON.stringify({ direction }),
       });
       setDb((prev) => ({ ...prev, guardChannels: res.items }));
@@ -655,12 +678,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const testGuardChannel: AppContextValue['testGuardChannel'] = useCallback(async (id) => {
-    const res = await adminFetch<{
+    const res = await apiFetch<{
       ok: boolean;
       latency_ms: number;
       message: string;
       channel: GuardChannel;
-    }>(`/settings/channels/${id}/test`, { method: 'POST' });
+    }>(`/channels/${id}/probe`, { method: 'POST' });
     setDb((prev) => ({
       ...prev,
       guardChannels: prev.guardChannels.map((c) => (c.id === id ? res.channel : c)),
@@ -669,36 +692,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const createUser: AppContextValue['createUser'] = useCallback(async (payload) => {
-    const res = await adminFetch<{ user: User }>('/settings/users', {
+    const created = await apiFetch<User>('/users', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
-    setDb((prev) => ({ ...prev, users: [...prev.users, res.user] }));
+    setDb((prev) => ({ ...prev, users: [...prev.users, created] }));
   }, []);
 
   const updateUser: AppContextValue['updateUser'] = useCallback(async (id, patch) => {
-    const res = await adminFetch<{ user: User }>(`/settings/users/${id}`, {
+    const updated = await apiFetch<User>(`/users/${id}`, {
       method: 'PUT',
       body: JSON.stringify(patch),
     });
     setDb((prev) => ({
       ...prev,
-      users: prev.users.map((u) => (u.id === id ? res.user : u)),
+      users: prev.users.map((u) => (u.id === id ? updated : u)),
     }));
   }, []);
 
-  const toggleUser: AppContextValue['toggleUser'] = useCallback(async (id) => {
-    const res = await adminFetch<{ user: User }>(`/settings/users/${id}/toggle`, {
+  const toggleUser: AppContextValue['toggleUser'] = useCallback(async (id, enabled) => {
+    const updated = await apiFetch<User>(`/users/${id}/status`, {
       method: 'PATCH',
+      body: JSON.stringify(enabled === undefined ? {} : { enabled }),
     });
     setDb((prev) => ({
       ...prev,
-      users: prev.users.map((u) => (u.id === id ? res.user : u)),
+      users: prev.users.map((u) => (u.id === id ? updated : u)),
     }));
   }, []);
 
   const deleteUser: AppContextValue['deleteUser'] = useCallback(async (id) => {
-    await adminFetch(`/settings/users/${id}`, { method: 'DELETE' });
+    await apiFetch<void>(`/users/${id}`, { method: 'DELETE' });
     setDb((prev) => ({
       ...prev,
       users: prev.users.filter((u) => u.id !== id),

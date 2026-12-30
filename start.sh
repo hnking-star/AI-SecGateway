@@ -17,7 +17,7 @@ trap cleanup INT TERM
 echo "[1/2] 启动后端服务 (FastAPI -> http://127.0.0.1:8090)..."
 (
   cd "$ROOT_DIR/backend"
-  python3 -m uvicorn app:app --host 0.0.0.0 --port 8090 --reload
+  python3 -m uvicorn main:app --host 0.0.0.0 --port 8090 --reload
 ) &
 BACKEND_PID=$!
 

@@ -1,0 +1,147 @@
+"""检测日志数据访问层（纯 SQLite DAO，无 Web 框架依赖）。"""
+
+import json
+import sqlite3
+from typing import Any, Dict, List, Optional, Tuple
+
+from core.database import gen_id, get_conn, now_str
+
+
+def _row_to_log(row: sqlite3.Row) -> Dict[str, Any]:
+    detail = json.loads(row["detail_json"] or "{}")
+    module = row["module"]
+    base: Dict[str, Any] = {
+        "id": row["id"],
+        "module": module,
+        "app_key": row["app_key"],
+        "app_name": row["app_name"],
+        "caller_user": row["caller_user"],
+        "caller_role": row["caller_role"],
+        "summary": row["summary"],
+        "risk_score": float(row["risk_score"]),
+        "status": row["status"],
+        "created_at": row["created_at"],
+        "detail": detail,
+    }
+    if module == "prompt":
+        base.update(
+            {
+                "user_id": row["caller_user"],
+                "prompt_preview": row["summary"],
+                "local_score": float(detail.get("local_score", 0.0)),
+                "llm_prob": float(detail.get("llm_prob", 0.0)),
+                "final_prob": float(detail.get("final_prob", row["risk_score"])),
+                "threshold_used": float(detail.get("threshold_used", 0.75)),
+                "decision": row["status"],
+                "category": detail.get("category", "safe"),
+                "reason": detail.get("reason", ""),
+                "channel_name": detail.get("channel_name", "Stub"),
+                "latency_ms": int(detail.get("latency_ms", 0)),
+            }
+        )
+    elif module == "tool":
+        base.update(
+            {
+                "tool_name": detail.get("tool_name", ""),
+                "args_preview": detail.get("args_preview", ""),
+                "risk_feature": detail.get("risk_feature", row["summary"]),
+                "reviewer": detail.get("reviewer", ""),
+            }
+        )
+    elif module == "dlp":
+        base.update(
+            {
+                "entity_type": detail.get("entity_type", "无命中"),
+                "action": detail.get("action", "allow"),
+                "masked_preview": detail.get("masked_preview", row["summary"]),
+            }
+        )
+    return base
+
+
+def create_log(
+    *,
+    module: str,
+    app_key: str,
+    app_name: str,
+    caller_user: str,
+    caller_role: str,
+    summary: str,
+    risk_score: float,
+    status: str,
+    detail: Dict[str, Any],
+) -> Dict[str, Any]:
+    lid = gen_id("log")
+    ts = now_str()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO detection_logs (id, module, app_key, app_name, caller_user, caller_role, summary, risk_score, status, detail_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                lid,
+                module,
+                app_key,
+                app_name,
+                caller_user,
+                caller_role,
+                summary,
+                float(risk_score),
+                status,
+                json.dumps(detail, ensure_ascii=False),
+                ts,
+            ),
+        )
+        row = conn.execute("SELECT * FROM detection_logs WHERE id = ?", (lid,)).fetchone()
+        return _row_to_log(row)
+
+
+def get_by_id(log_id: str) -> Optional[Dict[str, Any]]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM detection_logs WHERE id = ?", (log_id,)).fetchone()
+        return _row_to_log(row) if row else None
+
+
+def list_logs(
+    module: str = "",
+    app_key: str = "",
+    status: str = "",
+    page: int = 1,
+    page_size: int = 50,
+) -> Tuple[List[Dict[str, Any]], int]:
+    where = "WHERE 1=1"
+    params: List[Any] = []
+    if module and module != "all":
+        where += " AND module = ?"
+        params.append(module)
+    if app_key and app_key != "all":
+        where += " AND app_key = ?"
+        params.append(app_key)
+    if status and status != "all":
+        where += " AND status = ?"
+        params.append(status)
+
+    offset = max(0, (page - 1) * page_size)
+    with get_conn() as conn:
+        total = conn.execute(f"SELECT COUNT(*) FROM detection_logs {where}", params).fetchone()[0]
+        rows = conn.execute(
+            f"SELECT * FROM detection_logs {where} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+            [*params, page_size, offset],
+        ).fetchall()
+    return [_row_to_log(r) for r in rows], int(total)
+
+
+def update_review_status(log_id: str, status: str, reviewer: str) -> Optional[Dict[str, Any]]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM detection_logs WHERE id = ?", (log_id,)).fetchone()
+        if not row:
+            return None
+        detail = json.loads(row["detail_json"] or "{}")
+        detail["reviewer"] = reviewer
+        conn.execute(
+            "UPDATE detection_logs SET status = ?, detail_json = ? WHERE id = ?",
+            (status, json.dumps(detail, ensure_ascii=False), log_id),
+        )
+        updated = conn.execute("SELECT * FROM detection_logs WHERE id = ?", (log_id,)).fetchone()
+        return _row_to_log(updated)

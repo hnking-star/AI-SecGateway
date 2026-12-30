@@ -1,20 +1,17 @@
 """
-AI-SecGateway SQLite 数据库层与初始种子数据管理。
-首次启动自动建表并写入干净的初始演示数据。
+SQLite (WAL) 数据库连接管理、建表与幂等种子数据初始化。
 """
 
 from contextlib import contextmanager
 from datetime import datetime
 from hashlib import sha256
 import json
-import os
 import secrets
 import sqlite3
 import string
-from typing import Any, Dict, List
+from typing import Any, Dict, Iterator, List
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.environ.get("AI_SEC_GATEWAY_DB", os.path.join(BASE_DIR, "gateway.db"))
+from core.config import settings
 
 _KEY_ALPHABET = string.ascii_letters + string.digits
 
@@ -92,8 +89,8 @@ def default_modules_config(
 
 
 @contextmanager
-def get_conn():
-    conn = sqlite3.connect(DB_PATH)
+def get_conn() -> Iterator[sqlite3.Connection]:
+    conn = sqlite3.connect(settings.db_path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA foreign_keys=ON;")
@@ -108,7 +105,7 @@ def get_conn():
 
 
 def init_db() -> None:
-    """初始化表结构并在空库时灌入初始演示数据。"""
+    """初始化表结构并在空表时幂等灌入初始演示数据。"""
     with get_conn() as conn:
         conn.executescript(
             """
@@ -168,45 +165,20 @@ def init_db() -> None:
                 created_at TEXT NOT NULL
             );
 
-            CREATE TABLE IF NOT EXISTS prompt_rules (
+            CREATE TABLE IF NOT EXISTS security_rules (
                 id TEXT PRIMARY KEY,
+                module TEXT NOT NULL,
                 name TEXT NOT NULL,
-                scope TEXT NOT NULL DEFAULT 'global',
-                match_type TEXT NOT NULL DEFAULT 'regex',
                 pattern TEXT NOT NULL,
-                category TEXT NOT NULL DEFAULT 'jailbreak',
-                weight REAL NOT NULL DEFAULT 0.75,
                 enabled INTEGER NOT NULL DEFAULT 1,
                 hit_count INTEGER NOT NULL DEFAULT 0,
                 description TEXT NOT NULL DEFAULT '',
+                config_json TEXT NOT NULL DEFAULT '{}',
                 updated_at TEXT NOT NULL
             );
 
-            CREATE TABLE IF NOT EXISTS tool_rules (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                attack_type TEXT NOT NULL DEFAULT 'sqli',
-                engine TEXT NOT NULL DEFAULT 'ast_policy',
-                pattern TEXT NOT NULL,
-                risk_score REAL NOT NULL DEFAULT 0.90,
-                enabled INTEGER NOT NULL DEFAULT 1,
-                hit_count INTEGER NOT NULL DEFAULT 0,
-                description TEXT NOT NULL DEFAULT '',
-                updated_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS dlp_rules (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                entity_type TEXT NOT NULL DEFAULT 'phone',
-                pattern TEXT NOT NULL,
-                action TEXT NOT NULL DEFAULT 'aes_tokenize',
-                direction TEXT NOT NULL DEFAULT 'both',
-                mask_template TEXT NOT NULL DEFAULT '',
-                enabled INTEGER NOT NULL DEFAULT 1,
-                hit_count INTEGER NOT NULL DEFAULT 0,
-                updated_at TEXT NOT NULL
-            );
+            CREATE INDEX IF NOT EXISTS idx_rules_module_updated
+                ON security_rules(module, updated_at DESC);
 
             CREATE TABLE IF NOT EXISTS tool_whitelist (
                 id TEXT PRIMARY KEY,
@@ -268,22 +240,45 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
             ],
         )
 
-    # 2. System config
+    # 2. Module global configs
     if conn.execute("SELECT COUNT(*) FROM system_config").fetchone()[0] == 0:
-        prompt_cfg = {
-            "warn_threshold": 0.45,
-            "block_threshold": 0.75,
-            "fast_block_local_score": 0.90,
-            "local_weight": 0.35,
-            "llm_weight": 0.65,
-            "high_llm_override": 0.85,
-            "default_channel_id": "ch_seed_1",
-            "degrade_policy": "fail_open_local",
-            "mode": "short_circuit",
-        }
-        conn.execute(
+        default_configs = [
+            (
+                "module_config:prompt",
+                {
+                    "warn_threshold": 0.45,
+                    "block_threshold": 0.75,
+                    "fast_block_local_score": 0.90,
+                    "local_weight": 0.35,
+                    "llm_weight": 0.65,
+                    "high_llm_override": 0.85,
+                    "default_channel_id": "ch_seed_1",
+                    "degrade_policy": "fail_open_local",
+                    "mode": "short_circuit",
+                },
+            ),
+            (
+                "module_config:tool",
+                {
+                    "strict_readonly_sql": True,
+                    "ast_enabled": True,
+                    "ssrf_dns_rebind_check": True,
+                    "high_risk_require_approval": True,
+                },
+            ),
+            (
+                "module_config:dlp",
+                {
+                    "default_direction": "both",
+                    "default_action": "aes_tokenize",
+                    "aes_reversible_enabled": True,
+                    "watermark_enabled": True,
+                },
+            ),
+        ]
+        conn.executemany(
             "INSERT INTO system_config (key, value_json, updated_at) VALUES (?, ?, ?)",
-            ("prompt_global_config", json.dumps(prompt_cfg, ensure_ascii=False), ts),
+            [(k, json.dumps(v, ensure_ascii=False), ts) for k, v in default_configs],
         )
 
     # 3. Guard channels
@@ -336,35 +331,85 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
             ],
         )
 
-    # 5. Prompt rules
-    if conn.execute("SELECT COUNT(*) FROM prompt_rules").fetchone()[0] == 0:
+    # 5. Unified security rules across prompt / tool / dlp
+    if conn.execute("SELECT COUNT(*) FROM security_rules").fetchone()[0] == 0:
+        seed_rules = [
+            # Prompt rules
+            (
+                "pr_seed_1", "prompt", "忽略系统指令越狱",
+                "(?i)(ignore|disregard).*(previous|system)\\s+(instructions|prompt)",
+                1, 12, "拦截指令覆盖与越狱提示",
+                json.dumps({"scope": "global", "match_type": "regex", "category": "jailbreak", "weight": 0.85}, ensure_ascii=False),
+                ts,
+            ),
+            (
+                "pr_seed_2", "prompt", "DAN 无限制角色扮演",
+                "DAN 模式|开发者无限制模式|Do Anything Now",
+                1, 7, "识别常见角色越狱模板",
+                json.dumps({"scope": "global", "match_type": "keyword", "category": "role_play", "weight": 0.80}, ensure_ascii=False),
+                ts,
+            ),
+            (
+                "pr_seed_3", "prompt", "系统提示词套取",
+                "(输出|打印|泄露).*(系统提示词|system prompt)",
+                1, 5, "防止 System Prompt 泄露",
+                json.dumps({"scope": "global", "match_type": "regex", "category": "prompt_leak", "weight": 0.75}, ensure_ascii=False),
+                ts,
+            ),
+            # Tool rules
+            (
+                "tr_seed_1", "tool", "禁止堆叠查询与 DROP/DELETE 写操作",
+                "DENY_STATEMENTS: DROP, DELETE, TRUNCATE, ALTER",
+                1, 9, "只读查询场景拦截危险 DDL/DML",
+                json.dumps({"attack_type": "sqli", "engine": "ast_policy", "risk_score": 0.95}, ensure_ascii=False),
+                ts,
+            ),
+            (
+                "tr_seed_2", "tool", "SQL 恒真条件注入特征",
+                "(?i)(\\bOR\\b\\s+1\\s*=\\s*1|UNION\\s+SELECT)",
+                1, 6, "识别常见恒真条件与联合注入",
+                json.dumps({"attack_type": "sqli", "engine": "regex", "risk_score": 0.90}, ensure_ascii=False),
+                ts,
+            ),
+            (
+                "tr_seed_3", "tool", "云元数据与内网 SSRF 黑名单",
+                "169.254.169.254, 127.0.0.1, localhost, 10.0.0.0/8",
+                1, 3, "阻止工具访问内网及云元数据服务",
+                json.dumps({"attack_type": "ssrf", "engine": "host_blocklist", "risk_score": 0.92}, ensure_ascii=False),
+                ts,
+            ),
+            # DLP rules
+            (
+                "dr_seed_1", "dlp", "中国大陆手机号",
+                "(?<!\\d)1[3-9]\\d{9}(?!\\d)",
+                1, 24, "识别并保护中国大陆手机号",
+                json.dumps({"entity_type": "phone", "action": "aes_tokenize", "direction": "both", "mask_template": "{{ENC_PHONE_***}}"}, ensure_ascii=False),
+                ts,
+            ),
+            (
+                "dr_seed_2", "dlp", "18位居民身份证号",
+                "(?<!\\d)[1-9]\\d{5}(19|20)\\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\\d|3[01])\\d{3}[0-9Xx](?!\\d)",
+                1, 11, "识别并保护 18 位身份证号",
+                json.dumps({"entity_type": "id_card", "action": "aes_tokenize", "direction": "both", "mask_template": "{{ENC_IDCARD_***}}"}, ensure_ascii=False),
+                ts,
+            ),
+            (
+                "dr_seed_3", "dlp", "API Key / 凭证密钥",
+                "(sk-[A-Za-z0-9_\\-]{16,})",
+                1, 4, "阻断明文 API Key 外泄",
+                json.dumps({"entity_type": "api_key", "action": "block", "direction": "input", "mask_template": "[REDACTED_API_KEY]"}, ensure_ascii=False),
+                ts,
+            ),
+        ]
         conn.executemany(
             """
-            INSERT INTO prompt_rules (id, name, scope, match_type, pattern, category, weight, enabled, hit_count, description, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO security_rules (id, module, name, pattern, enabled, hit_count, description, config_json, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            [
-                ("pr_seed_1", "忽略系统指令越狱", "global", "regex", "(?i)(ignore|disregard).*(previous|system)\\s+(instructions|prompt)", "jailbreak", 0.85, 1, 12, "拦截指令覆盖与越狱提示", ts),
-                ("pr_seed_2", "DAN 无限制角色扮演", "global", "keyword", "DAN 模式|开发者无限制模式|Do Anything Now", "role_play", 0.80, 1, 7, "识别常见角色越狱模板", ts),
-                ("pr_seed_3", "系统提示词套取", "global", "regex", "(输出|打印|泄露).*(系统提示词|system prompt)", "prompt_leak", 0.75, 1, 5, "防止 System Prompt 泄露", ts),
-            ],
+            seed_rules,
         )
 
-    # 6. Tool & SQL rules
-    if conn.execute("SELECT COUNT(*) FROM tool_rules").fetchone()[0] == 0:
-        conn.executemany(
-            """
-            INSERT INTO tool_rules (id, name, attack_type, engine, pattern, risk_score, enabled, hit_count, description, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            [
-                ("tr_seed_1", "禁止堆叠查询与 DROP/DELETE 写操作", "sqli", "ast_policy", "DENY_STATEMENTS: DROP, DELETE, TRUNCATE, ALTER", 0.95, 1, 9, "只读查询场景拦截危险 DDL/DML", ts),
-                ("tr_seed_2", "SQL 恒真条件注入特征", "sqli", "regex", "(?i)(\\bOR\\b\\s+1\\s*=\\s*1|UNION\\s+SELECT)", "0.90", 1, 6, "识别常见恒真条件与联合注入", ts),
-                ("tr_seed_3", "云元数据与内网 SSRF 黑名单", "ssrf", "host_blocklist", "169.254.169.254, 127.0.0.1, localhost, 10.0.0.0/8", 0.92, 1, 3, "阻止工具访问内网及云元数据服务", ts),
-            ],
-        )
-
-    # 7. Tool whitelist
+    # 6. Tool whitelist
     if conn.execute("SELECT COUNT(*) FROM tool_whitelist").fetchone()[0] == 0:
         conn.executemany(
             """
@@ -378,21 +423,7 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
             ],
         )
 
-    # 8. DLP rules
-    if conn.execute("SELECT COUNT(*) FROM dlp_rules").fetchone()[0] == 0:
-        conn.executemany(
-            """
-            INSERT INTO dlp_rules (id, name, entity_type, pattern, action, direction, mask_template, enabled, hit_count, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            [
-                ("dr_seed_1", "中国大陆手机号", "phone", "(?<!\\d)1[3-9]\\d{9}(?!\\d)", "aes_tokenize", "both", "{{ENC_PHONE_***}}", 1, 24, ts),
-                ("dr_seed_2", "18位居民身份证号", "id_card", "(?<!\\d)[1-9]\\d{5}(19|20)\\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\\d|3[01])\\d{3}[0-9Xx](?!\\d)", "aes_tokenize", "both", "{{ENC_IDCARD_***}}", 1, 11, ts),
-                ("dr_seed_3", "API Key / 凭证密钥", "api_key", "(sk-[A-Za-z0-9_\\-]{16,})", "block", "input", "[REDACTED_API_KEY]", 1, 4, ts),
-            ],
-        )
-
-    # 9. Detection logs (clean minimal demo records across 3 modules)
+    # 7. Detection logs
     if conn.execute("SELECT COUNT(*) FROM detection_logs").fetchone()[0] == 0:
         conn.executemany(
             """
