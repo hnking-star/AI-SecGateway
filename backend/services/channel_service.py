@@ -1,6 +1,9 @@
 """三方检测模型渠道业务逻辑服务（支持平台默认模型 + 客户私有模型隔离）。"""
 
+import time
 from typing import Any, Dict, Optional
+
+import httpx
 
 from core.database import mask_secret
 from core.exceptions import BadRequestError, ForbiddenError, NotFoundError
@@ -136,20 +139,57 @@ def move_channel_priority(
 
 
 def probe_channel(channel_id: str, current_user: Dict[str, Any]) -> Dict[str, Any]:
-    existing = channel_repo.get_by_id(channel_id)
+    existing = channel_repo.get_by_id_with_secret(channel_id)
     if not existing:
         raise NotFoundError("模型渠道不存在")
     _ensure_read_access(existing, current_user)
-    latency = 85 if existing["provider"] == "ollama" else 138
-    updated = channel_repo.record_probe(channel_id, latency_ms=latency)
-    if not updated:
-        raise NotFoundError("模型渠道不存在")
-    return {
-        "ok": True,
-        "latency_ms": latency,
-        "message": "渠道连通性探测正常",
-        "channel": updated,
-    }
+
+    raw_key = str(existing.get("api_key") or "").strip()
+    if not raw_key or "••••" in raw_key:
+        updated = channel_repo.record_probe(channel_id, latency_ms=0, health_status="offline")
+        return {
+            "ok": False,
+            "latency_ms": 0,
+            "message": "未配置真实 API Key，无法连接模型服务",
+            "channel": updated,
+        }
+
+    base_url = str(existing.get("base_url") or "").rstrip("/")
+    endpoint = base_url if base_url.endswith("/chat/completions") else f"{base_url}/chat/completions"
+    timeout_sec = max(1.0, min(15.0, float(existing.get("timeout_ms", 3500)) / 1000.0))
+
+    t0 = time.perf_counter()
+    try:
+        resp = httpx.post(
+            endpoint,
+            headers={"Authorization": f"Bearer {raw_key}", "Content-Type": "application/json"},
+            json={
+                "model": existing["model_name"],
+                "messages": [{"role": "user", "content": "ping"}],
+                "max_tokens": 1,
+            },
+            timeout=timeout_sec,
+        )
+        latency = max(1, int((time.perf_counter() - t0) * 1000))
+        if resp.status_code == 200:
+            updated = channel_repo.record_probe(channel_id, latency_ms=latency, health_status="healthy")
+            return {"ok": True, "latency_ms": latency, "message": "渠道连通性探测正常", "channel": updated}
+        updated = channel_repo.record_probe(channel_id, latency_ms=latency, health_status="offline")
+        return {
+            "ok": False,
+            "latency_ms": latency,
+            "message": f"上游返回 HTTP {resp.status_code}，请检查 Key 或 Base URL",
+            "channel": updated,
+        }
+    except Exception as exc:
+        latency = max(1, int((time.perf_counter() - t0) * 1000))
+        updated = channel_repo.record_probe(channel_id, latency_ms=latency, health_status="offline")
+        return {
+            "ok": False,
+            "latency_ms": latency,
+            "message": f"连接失败：{type(exc).__name__}",
+            "channel": updated,
+        }
 
 
 def delete_channel(channel_id: str, current_user: Dict[str, Any]) -> None:

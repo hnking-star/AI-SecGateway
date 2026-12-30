@@ -328,18 +328,7 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
             [(k, json.dumps(v, ensure_ascii=False), ts) for k, v in default_configs],
         )
 
-    # 3. Guard channels
-    if conn.execute("SELECT COUNT(*) FROM guard_channels").fetchone()[0] == 0:
-        conn.executemany(
-            """
-            INSERT INTO guard_channels (id, name, provider, base_url, api_key_masked, model_name, priority, timeout_ms, enabled, health_status, last_latency_ms, last_tested_at, description, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            [
-                ("ch_seed_1", "DeepSeek-V3-Guard", "deepseek", "https://api.deepseek.com/v1", "sk-ds••••••••9a1f", "deepseek-chat", 1, 3500, 1, "healthy", 142, ts, "主检测模型渠道", ts),
-                ("ch_seed_2", "Qwen-Guard-Plus", "qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1", "sk-qw••••••••4c8e", "qwen-plus", 2, 4000, 1, "healthy", 186, ts, "备用检测模型渠道", ts),
-            ],
-        )
+    # 3. Guard channels (do not seed fake API keys)
 
     # 4. Applications
     if conn.execute("SELECT COUNT(*) FROM applications").fetchone()[0] == 0:

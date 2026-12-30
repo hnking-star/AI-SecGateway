@@ -113,7 +113,11 @@ export const SettingsPage: React.FC = () => {
     setTestingId(ch.id);
     try {
       const res = await testGuardChannel(ch.id);
-      message.success(`「${ch.name}」连接正常 (${res.latency_ms}ms)`);
+      if (res.ok) {
+        message.success(`「${ch.name}」连接正常 (${res.latency_ms}ms)`);
+      } else {
+        message.error(`「${ch.name}」${res.message || '探测失败'}`);
+      }
     } catch (err) {
       message.error((err as Error).message || '探测失败');
     } finally {
@@ -288,11 +292,21 @@ export const SettingsPage: React.FC = () => {
                       width: 138,
                       render: (_, ch) => (
                         <Tag
-                          color={ch.health_status === 'healthy' ? 'success' : 'warning'}
-                          icon={<CheckCircleFilled />}
+                          color={
+                            ch.health_status === 'healthy'
+                              ? 'success'
+                              : ch.health_status === 'offline'
+                              ? 'error'
+                              : 'warning'
+                          }
+                          icon={ch.health_status === 'healthy' ? <CheckCircleFilled /> : undefined}
                           style={{ margin: 0 }}
                         >
-                          {ch.health_status === 'healthy' ? '正常' : '备用'} · {ch.last_latency_ms}ms
+                          {ch.health_status === 'healthy'
+                            ? `正常 · ${ch.last_latency_ms}ms`
+                            : ch.health_status === 'offline'
+                            ? '不可用'
+                            : `待测 · ${ch.last_latency_ms}ms`}
                         </Tag>
                       ),
                     },

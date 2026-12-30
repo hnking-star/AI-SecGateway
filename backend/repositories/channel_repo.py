@@ -242,15 +242,15 @@ def swap_priority(channel_id: str, direction: str, scope_owner_id: Optional[str]
         return [_row_to_channel(r) for r in final_rows]
 
 
-def record_probe(channel_id: str, latency_ms: int) -> Optional[Dict[str, Any]]:
+def record_probe(channel_id: str, latency_ms: int, health_status: str = "healthy") -> Optional[Dict[str, Any]]:
     ts = now_str()
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM guard_channels WHERE id = ?", (channel_id,)).fetchone()
         if not row:
             return None
         conn.execute(
-            "UPDATE guard_channels SET health_status = 'healthy', last_latency_ms = ?, last_tested_at = ? WHERE id = ?",
-            (latency_ms, ts, channel_id),
+            "UPDATE guard_channels SET health_status = ?, last_latency_ms = ?, last_tested_at = ? WHERE id = ?",
+            (health_status, latency_ms, ts, channel_id),
         )
         updated = conn.execute(f"{_SELECT_JOIN} WHERE c.id = ?", (channel_id,)).fetchone()
         return _row_to_channel(updated)
