@@ -267,6 +267,7 @@ def _ensure_columns(conn: sqlite3.Connection) -> None:
     if "owner_id" not in ch_cols:
         conn.execute("ALTER TABLE guard_channels ADD COLUMN owner_id TEXT REFERENCES users(id) ON DELETE SET NULL")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_channels_owner_id ON guard_channels(owner_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_applications_gw_key_hash ON applications(gw_api_key_hash)")
 
 
 def _seed_if_empty(conn: sqlite3.Connection) -> None:

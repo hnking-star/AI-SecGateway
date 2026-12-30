@@ -112,6 +112,16 @@ def get_by_key_with_upstream_secret(app_key: str) -> Optional[Tuple[Dict[str, An
         return _row_to_app(row), row["gw_api_key_hash"], raw_up
 
 
+def get_by_gw_key_hash_with_upstream_secret(gw_key_hash: str) -> Optional[Tuple[Dict[str, Any], str, str]]:
+    """按网关密钥 SHA-256 哈希反查归属应用及上游密钥（用于纯换 Domain 透明代理）。"""
+    with get_conn() as conn:
+        row = conn.execute(f"{_APP_SELECT} WHERE a.gw_api_key_hash = ?", (gw_key_hash,)).fetchone()
+        if not row:
+            return None
+        raw_up = row["upstream_api_key_raw"] if "upstream_api_key_raw" in row.keys() else ""
+        return _row_to_app(row), row["gw_api_key_hash"], raw_up
+
+
 def create_app(
     *,
     name: str,

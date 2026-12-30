@@ -30,6 +30,18 @@ import { useAppStore } from '../store/AppContext';
 import { GuardChannel, User, UserRole } from '../types';
 import { RoleBadge } from '../components/PlatformBadge';
 
+const PROVIDER_DEFAULTS: Record<string, { base_url: string; model_name: string }> = {
+  deepseek: { base_url: 'https://api.deepseek.com/v1', model_name: 'deepseek-chat' },
+  siliconflow: { base_url: 'https://api.siliconflow.cn/v1', model_name: 'Qwen/Qwen2.5-7B-Instruct' },
+  openai: { base_url: 'https://api.openai.com/v1', model_name: 'gpt-4o-mini' },
+  qwen: { base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model_name: 'qwen-plus' },
+  ollama: { base_url: 'http://127.0.0.1:11434/v1', model_name: 'qwen2.5:7b' },
+  jev: { base_url: 'https://api.typesafe.ai/v1', model_name: 'jev-latest' },
+};
+
+const ALL_DEFAULT_URLS = new Set(Object.values(PROVIDER_DEFAULTS).map((d) => d.base_url));
+const ALL_DEFAULT_MODELS = new Set(Object.values(PROVIDER_DEFAULTS).map((d) => d.model_name));
+
 export const SettingsPage: React.FC = () => {
   const { message } = AntdApp.useApp();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -58,6 +70,24 @@ export const SettingsPage: React.FC = () => {
   const [editingChannel, setEditingChannel] = useState<GuardChannel | null>(null);
   const [savingChannel, setSavingChannel] = useState(false);
   const [channelForm] = Form.useForm();
+  const providerWatch = Form.useWatch('provider', channelForm);
+
+  const handleProviderChange = (nextProvider: string) => {
+    const preset = PROVIDER_DEFAULTS[nextProvider];
+    if (!preset) return;
+    const currentUrl = String(channelForm.getFieldValue('base_url') || '').trim();
+    const currentModel = String(channelForm.getFieldValue('model_name') || '').trim();
+    const patch: Record<string, string> = {};
+    if (!currentUrl || ALL_DEFAULT_URLS.has(currentUrl)) {
+      patch.base_url = preset.base_url;
+    }
+    if (!currentModel || ALL_DEFAULT_MODELS.has(currentModel)) {
+      patch.model_name = preset.model_name;
+    }
+    if (Object.keys(patch).length > 0) {
+      channelForm.setFieldsValue(patch);
+    }
+  };
 
   const [userModalOpen, setUserModalOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<User | null>(null);
@@ -476,14 +506,20 @@ export const SettingsPage: React.FC = () => {
           <Row gutter={12}>
             <Col span={14}>
               <Form.Item name="name" label="渠道名称" rules={[{ required: true }]}>
-                <Input placeholder="例如：DeepSeek-V3-Guard" />
+                <Input
+                  placeholder={
+                    providerWatch === 'jev' ? '例如：TypeSafe-Jev-Guard' : '例如：DeepSeek-V3-Guard'
+                  }
+                />
               </Form.Item>
             </Col>
             <Col span={10}>
               <Form.Item name="provider" label="服务商" rules={[{ required: true }]}>
                 <Select
+                  onChange={handleProviderChange}
                   options={[
                     { value: 'deepseek', label: 'DeepSeek' },
+                    { value: 'jev', label: 'Jev (TypeSafe)' },
                     { value: 'siliconflow', label: 'SiliconFlow' },
                     { value: 'openai', label: 'OpenAI' },
                     { value: 'qwen', label: '通义千问' },
@@ -494,12 +530,20 @@ export const SettingsPage: React.FC = () => {
             </Col>
           </Row>
           <Form.Item name="base_url" label="API Base URL" rules={[{ required: true }]}>
-            <Input className="mono" placeholder="https://api.deepseek.com/v1" />
+            <Input
+              className="mono"
+              placeholder={
+                providerWatch === 'jev' ? 'https://api.typesafe.ai/v1' : 'https://api.deepseek.com/v1'
+              }
+            />
           </Form.Item>
           <Row gutter={12}>
             <Col span={12}>
               <Form.Item name="model_name" label="模型名称" rules={[{ required: true }]}>
-                <Input className="mono" placeholder="deepseek-chat" />
+                <Input
+                  className="mono"
+                  placeholder={providerWatch === 'jev' ? 'jev-latest' : 'deepseek-chat'}
+                />
               </Form.Item>
             </Col>
             <Col span={6}>

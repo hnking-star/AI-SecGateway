@@ -26,7 +26,7 @@ export interface GuardChannel {
   owner?: string;
   is_global?: boolean;
   name: string;
-  provider: 'deepseek' | 'siliconflow' | 'openai' | 'ollama' | 'qwen';
+  provider: 'deepseek' | 'siliconflow' | 'openai' | 'ollama' | 'qwen' | 'jev';
   base_url: string;
   api_key_masked: string;
   model_name: string;

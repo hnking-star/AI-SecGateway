@@ -39,26 +39,3 @@ class ModuleTestRequest(BaseModel):
 class ModuleTestResponse(BaseModel):
     result: Dict[str, Any]
     log: LogResponse
-
-
-class ChatCompletionRequest(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
-    model: str = "deepseek-chat"
-    messages: List[Dict[str, Any]] = Field(default_factory=list)
-    tool_calls: Optional[List[Dict[str, Any]]] = None
-    tool_outputs: Optional[List[Dict[str, Any]]] = None
-    tools: Optional[List[Dict[str, Any]]] = None
-    caller_user: str = "gateway_client"
-    caller_role: str = "customer"
-    mock_scenario: Optional[str] = None
-
-
-class ToolProxyRequest(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
-    tool_name: str = Field(..., min_length=1)
-    arguments: Dict[str, Any] = Field(default_factory=dict)
-    caller_user: str = "gateway_client"
-    caller_role: str = "customer"
-    tool_output: Optional[str] = None

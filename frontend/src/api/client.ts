@@ -17,10 +17,18 @@ export function clearAuthToken(): void {
   localStorage.removeItem(TOKEN_KEY);
 }
 
-export function getGatewayBaseUrl(appKey: string): string {
+export function getGatewayOrigin(): string {
   const host = typeof window !== 'undefined' ? window.location.hostname : '127.0.0.1';
   const proto = typeof window !== 'undefined' ? window.location.protocol : 'http:';
-  return `${proto}//${host}:8090/gw/${appKey}/v1`;
+  return `${proto}//${host}:8090`;
+}
+
+export function getGatewayCompatBaseUrl(appKey: string): string {
+  return `${getGatewayOrigin()}/gw/${appKey}`;
+}
+
+export function getGatewayBaseUrl(appKey: string): string {
+  return `${getGatewayOrigin()}/gw/${appKey}/v1`;
 }
 
 export class ApiError extends Error {

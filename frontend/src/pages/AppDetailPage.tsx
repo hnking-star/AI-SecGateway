@@ -29,7 +29,7 @@ import {
   UserOutlined,
 } from '@ant-design/icons';
 import { useAppStore } from '../store/AppContext';
-import { getGatewayBaseUrl } from '../api/client';
+import { getGatewayCompatBaseUrl, getGatewayOrigin } from '../api/client';
 import { IntegrationStatusBadge, PlatformBadge } from '../components/PlatformBadge';
 
 export const AppDetailPage: React.FC = () => {
@@ -139,8 +139,10 @@ export const AppDetailPage: React.FC = () => {
     );
   }
 
-  const gatewayBaseUrl = getGatewayBaseUrl(app.app_key);
+  const gatewayOrigin = getGatewayOrigin();
+  const gatewayCompatPrefix = getGatewayCompatBaseUrl(app.app_key);
   const displayKey = rotatedKey || app.gw_api_key_masked;
+  const keyPlaceholder = rotatedKey || 'asg_live_<你的网关密钥>';
 
   const copyText = (text: string, label: string) => {
     navigator.clipboard?.writeText(text);
@@ -160,21 +162,43 @@ export const AppDetailPage: React.FC = () => {
   };
 
   const codeSnippets = {
-    dify: `# Dify → 设置 → 模型供应商 → OpenAI-API-compatible
-模型名称:   ${app.upstream_model}
-Base URL:  ${gatewayBaseUrl}
-API Key:   ${rotatedKey || 'asg_live_<你的网关密钥>'}`,
-    langchain: `from langchain_openai import ChatOpenAI
+    openaiDify: `# 方式一（推荐）：只换 Domain，保留原接口路径
+# 1) OpenAI Python SDK
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="${gatewayOrigin}/v1",
+    api_key="${keyPlaceholder}",
+)
+resp = client.chat.completions.create(
+    model="${app.upstream_model}",
+    messages=[{"role": "user", "content": "你好，帮我查询订单状态"}],
+)
+
+# 2) Dify → 设置 → 模型供应商 → OpenAI-API-compatible
+# 模型名称:  ${app.upstream_model}
+# Base URL: ${gatewayOrigin}/v1
+# API Key:  ${keyPlaceholder}`,
+    customCurl: `# 方式二：任意自定义接口（只换 Domain，保留原路径与任意 JSON 结构）
+# 原接口：POST https://your-agent.internal/api/chat
+# 接入后：将域名替换为 ${gatewayOrigin}，路径 /api/chat 原样保留
+curl -X POST "${gatewayOrigin}/api/chat" \\
+  -H "X-Gateway-Key: ${keyPlaceholder}" \\
+  -H "Authorization: Bearer <可选：原上游业务Token>" \\
+  -H "Content-Type: application/json" \\
+  -d '{"question": "帮我查询手机号 13812345678 对应的工单"}'`,
+    langchainCompat: `# LangChain（推荐纯换域名，也兼容 /gw/${app.app_key} 前缀）
+from langchain_openai import ChatOpenAI
 
 llm = ChatOpenAI(
     model="${app.upstream_model}",
-    base_url="${gatewayBaseUrl}",
-    api_key="${rotatedKey || 'asg_live_<你的网关密钥>'}",
-)`,
-    curl: `curl -X POST "${gatewayBaseUrl}/chat/completions" \\
-  -H "Authorization: Bearer ${rotatedKey || 'asg_live_<你的网关密钥>'}" \\
-  -H "Content-Type: application/json" \\
-  -d '{"model":"${app.upstream_model}","messages":[{"role":"user","content":"你好"}]}'`,
+    base_url="${gatewayOrigin}/v1",
+    api_key="${keyPlaceholder}",
+)
+
+# 兼容路径前缀（等价支持任意子路径透传）：
+# ${gatewayCompatPrefix}/v1/chat/completions
+# ${gatewayCompatPrefix}/api/chat`,
   };
 
   return (
@@ -223,7 +247,7 @@ llm = ChatOpenAI(
         </div>
 
         <Row gutter={[16, 12]}>
-          <Col xs={24} lg={13}>
+          <Col xs={24} lg={14}>
             <div
               style={{
                 padding: '10px 14px',
@@ -231,42 +255,79 @@ llm = ChatOpenAI(
                 background: '#f8fafc',
                 border: '1px solid #e2e8f0',
                 display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 10,
+                flexDirection: 'column',
+                gap: 8,
               }}
             >
-              <div style={{ overflow: 'hidden' }}>
-                <div style={{ fontSize: 11.5, color: '#64748b', marginBottom: 2 }}>
-                  专属网关 Base URL
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                }}
+              >
+                <div style={{ overflow: 'hidden' }}>
+                  <div style={{ fontSize: 11.5, color: '#64748b', marginBottom: 2 }}>
+                    透明代理网关域名（推荐 · 只换 Domain，保留原接口路径）
+                  </div>
+                  <div
+                    className="mono"
+                    style={{
+                      fontSize: 13.5,
+                      fontWeight: 650,
+                      color: '#0f172a',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {gatewayOrigin}
+                  </div>
                 </div>
-                <div
-                  className="mono"
-                  style={{
-                    fontSize: 13.5,
-                    fontWeight: 600,
-                    color: '#0f172a',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {gatewayBaseUrl}
-                </div>
+                <Tooltip title="复制网关根域名">
+                  <Button
+                    size="small"
+                    type="primary"
+                    ghost
+                    icon={<CopyOutlined />}
+                    onClick={() => copyText(gatewayOrigin, '网关根域名')}
+                  >
+                    复制
+                  </Button>
+                </Tooltip>
               </div>
-              <Tooltip title="复制">
-                <Button
-                  size="small"
-                  icon={<CopyOutlined />}
-                  onClick={() => copyText(gatewayBaseUrl, 'Base URL')}
-                >
-                  复制
-                </Button>
-              </Tooltip>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  paddingTop: 6,
+                  borderTop: '1px dashed #e2e8f0',
+                }}
+              >
+                <div style={{ overflow: 'hidden' }}>
+                  <span style={{ fontSize: 11.5, color: '#94a3b8', marginRight: 8 }}>
+                    兼容前缀:
+                  </span>
+                  <span className="mono" style={{ fontSize: 12, color: '#475569' }}>
+                    {gatewayCompatPrefix}
+                  </span>
+                </div>
+                <Tooltip title="复制兼容路径前缀">
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<CopyOutlined />}
+                    onClick={() => copyText(gatewayCompatPrefix, '兼容路径前缀')}
+                  />
+                </Tooltip>
+              </div>
             </div>
           </Col>
 
-          <Col xs={24} lg={11}>
+          <Col xs={24} lg={10}>
             <div
               style={{
                 padding: '10px 14px',
@@ -565,39 +626,23 @@ llm = ChatOpenAI(
 
       <Modal
         open={codeModalOpen}
-        title="接入代码示例"
+        title="透明代理接入代码示例（只换 Domain，保留原路径）"
         onCancel={() => setCodeModalOpen(false)}
         footer={null}
-        width={640}
+        width={680}
       >
         <Tabs
           items={[
             {
-              key: 'dify',
-              label: 'Dify',
+              key: 'openaiDify',
+              label: 'OpenAI SDK / Dify（只换域名）',
               children: (
                 <div>
-                  <pre className="asg-code-block">{codeSnippets.dify}</pre>
+                  <pre className="asg-code-block">{codeSnippets.openaiDify}</pre>
                   <Button
                     size="small"
                     icon={<CopyOutlined />}
-                    onClick={() => copyText(codeSnippets.dify, 'Dify 配置')}
-                  >
-                    复制配置
-                  </Button>
-                </div>
-              ),
-            },
-            {
-              key: 'langchain',
-              label: 'LangChain',
-              children: (
-                <div>
-                  <pre className="asg-code-block">{codeSnippets.langchain}</pre>
-                  <Button
-                    size="small"
-                    icon={<CopyOutlined />}
-                    onClick={() => copyText(codeSnippets.langchain, 'LangChain 代码')}
+                    onClick={() => copyText(codeSnippets.openaiDify, 'OpenAI SDK / Dify 配置')}
                   >
                     复制代码
                   </Button>
@@ -605,17 +650,33 @@ llm = ChatOpenAI(
               ),
             },
             {
-              key: 'curl',
-              label: 'cURL',
+              key: 'customCurl',
+              label: '自定义接口 cURL（任意路径）',
               children: (
                 <div>
-                  <pre className="asg-code-block">{codeSnippets.curl}</pre>
+                  <pre className="asg-code-block">{codeSnippets.customCurl}</pre>
                   <Button
                     size="small"
                     icon={<CopyOutlined />}
-                    onClick={() => copyText(codeSnippets.curl, 'cURL 命令')}
+                    onClick={() => copyText(codeSnippets.customCurl, '自定义接口 cURL 命令')}
                   >
                     复制命令
+                  </Button>
+                </div>
+              ),
+            },
+            {
+              key: 'langchainCompat',
+              label: 'LangChain / 兼容前缀',
+              children: (
+                <div>
+                  <pre className="asg-code-block">{codeSnippets.langchainCompat}</pre>
+                  <Button
+                    size="small"
+                    icon={<CopyOutlined />}
+                    onClick={() => copyText(codeSnippets.langchainCompat, 'LangChain 代码')}
+                  >
+                    复制代码
                   </Button>
                 </div>
               ),

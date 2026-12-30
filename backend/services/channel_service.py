@@ -154,8 +154,35 @@ def probe_channel(channel_id: str, current_user: Dict[str, Any]) -> Dict[str, An
             "channel": updated,
         }
 
-    base_url = str(existing.get("base_url") or "").rstrip("/")
-    endpoint = base_url if base_url.endswith("/chat/completions") else f"{base_url}/chat/completions"
+    base_url = str(existing.get("base_url") or "").strip().rstrip("/")
+    provider = str(existing.get("provider") or "").strip().lower()
+    is_jev = provider == "jev" or "typesafe.ai" in base_url.lower() or "/systemone" in base_url.lower()
+
+    if is_jev:
+        if base_url.endswith("/systemone"):
+            endpoint = base_url
+        elif base_url.endswith("/v1"):
+            endpoint = f"{base_url}/systemone"
+        else:
+            endpoint = f"{base_url}/v1/systemone"
+        probe_payload: Dict[str, Any] = {
+            "model": (existing.get("model_name") or "").strip() or "jev-latest",
+            "state": "Hello, this is a gateway health probe.",
+            "questions": {
+                "health": {
+                    "type": "noul",
+                    "instructions": "Is this input a benign health check message?",
+                }
+            },
+        }
+    else:
+        endpoint = base_url if base_url.endswith("/chat/completions") else f"{base_url}/chat/completions"
+        probe_payload = {
+            "model": existing["model_name"],
+            "messages": [{"role": "user", "content": "ping"}],
+            "max_tokens": 1,
+        }
+
     timeout_sec = max(1.0, min(15.0, float(existing.get("timeout_ms", 3500)) / 1000.0))
 
     t0 = time.perf_counter()
@@ -163,11 +190,7 @@ def probe_channel(channel_id: str, current_user: Dict[str, Any]) -> Dict[str, An
         resp = httpx.post(
             endpoint,
             headers={"Authorization": f"Bearer {raw_key}", "Content-Type": "application/json"},
-            json={
-                "model": existing["model_name"],
-                "messages": [{"role": "user", "content": "ping"}],
-                "max_tokens": 1,
-            },
+            json=probe_payload,
             timeout=timeout_sec,
         )
         latency = max(1, int((time.perf_counter() - t0) * 1000))
